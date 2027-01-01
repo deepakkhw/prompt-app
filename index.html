@@ -1,0 +1,34 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<!-- Only this app's own scripts may run, and the page may only talk to GitHub's API. -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' file:; style-src 'self' file:; img-src data:; connect-src https://api.github.com; base-uri 'none'; form-action 'none'; require-trusted-types-for 'script'; trusted-types 'none'">
+<meta name="referrer" content="no-referrer">
+<meta name="robots" content="noindex">
+<title>Prompts and cases</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header id="top"></header>
+<div id="layout">
+  <aside id="side">
+    <div id="find">
+      <input id="q" type="search" placeholder="Search everything" aria-label="Search everything" autocomplete="off" spellcheck="false">
+      <div id="filters" role="group" aria-label="Show"></div>
+    </div>
+    <ul id="list" aria-label="Notes"></ul>
+    <div id="new"></div>
+  </aside>
+  <main id="main" tabindex="-1"></main>
+</div>
+<div id="toast" role="status" aria-live="polite"></div>
+<dialog id="ask"></dialog>
+<noscript>This app needs JavaScript.</noscript>
+<script src="core.js"></script>
+<script src="starters.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
