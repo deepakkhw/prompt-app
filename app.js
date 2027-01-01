@@ -20,6 +20,12 @@
     return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
   };
 
+  // "2027-01-31" the way this device writes dates. Anything else, such as a date typed on GitHub, is shown as it is.
+  const niceDate = (text) => {
+    const m = /^(\d{4})-(\d\d)-(\d\d)$/.exec(text);
+    return m ? new Date(m[1], m[2] - 1, m[3]).toLocaleDateString([], { day: 'numeric', month: 'short', year: 'numeric' }) : text;
+  };
+
   // Builds elements. Text always goes in as text, never as HTML.
   function h(tag, props, ...kids) {
     const el = document.createElement(tag);
@@ -42,6 +48,7 @@
     recipe: 'M9.5 5C7.5 5 7 6 7 7.500v2C7 11 6.5 12 5 12c1.5 0 2 1 2 2.500v2C7 18 7.5 19 9.5 19M14.5 5c2 0 2.5 1 2.5 2.500v2c0 1.5.5 2.5 2 2.5-1.5 0-2 1-2 2.500v2c0 1.5-.5 2.5-2.5 2.5',
     case: 'M4.5 8.500h15V18a1 1 0 0 1-1 1h-13a1 1 0 0 1-1-1zM9 8.500V6.500a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2M4.5 13h15',
     note: 'M6 4.500h8.500L18 8v11.500H6zM9 10h6M9 13h6M9 16h3.5',
+    book: 'M4.5 5.500H9a3 3 0 0 1 3 3V19a2.5 2.5 0 0 0-2.5-2h-5zM19.5 5.500H15a3 3 0 0 0-3 3V19a2.5 2.5 0 0 1 2.5-2h5z',
     solved: 'M6 12.5 10.5 17 18.5 8',
     search: 'M11 5a6 6 0 1 1 0 12 6 6 0 0 1 0-12zM15.5 15.5 20 20',
     plus: 'M12 5.500v13M5.5 12h13',
@@ -53,6 +60,7 @@
     open: 'M8 16 16 8M9.5 8H16v6.5',
     help: 'M9 9.5a3 3 0 1 1 4.6 2.5c-1 .7-1.6 1.2-1.6 2.5M12 18v.1',
     back: 'M14.5 6 8.5 12l6 6',
+    next: 'M9.5 6 15.5 12l-6 6',
   };
   function svg(name) {
     const NS = 'http://www.w3.org/2000/svg';
@@ -186,9 +194,11 @@
 
   // Hides everything at once, then finishes saving. An unsaved edit is kept as an encrypted draft.
   let locking = false;
-  async function lockNow() {
+  const LOCK_ALL = 'prompts.locknow';
+  async function lockNow(everywhere) {
     if (!key || locking) return;
     locking = true;
+    if (everywhere) localStorage.setItem(LOCK_ALL, String(Date.now())); // other tabs see this and lock too
     if (view.name === 'edit' && isDirty() && !(await view.flush())) {
       locking = false;
       toast("Not locked: your draft couldn't be stored. Save or discard it first.");
@@ -199,8 +209,10 @@
     view = { name: 'home' };
     document.body.classList.add('locked');
     $('main').replaceChildren();
-    $('top').replaceChildren();
+    ['top', 'list', 'listname', 'filters', 'tabs', 'toast'].forEach((id) => $(id).replaceChildren());
+    $('q').value = '';
     if ($('ask').open) $('ask').close();
+    $('ask').replaceChildren();
     await Promise.race([Promise.all([...Object.values(spaces).map((s) => s.queue), writing]), sleep(10000)]);
     await writing;
     location.reload(); // the key exists only in memory, so this forgets it
@@ -267,6 +279,7 @@
         localStorage.removeItem(CONN);
         sessionStorage.removeItem(CONN);
         s.connStore = remember ? localStorage : sessionStorage;
+        s.checked = 0;
         s.conn = conn;
         s.store();
       },
@@ -286,6 +299,23 @@
         const run = s.queue.then(job);
         s.queue = run.catch(() => {});
         return run;
+      },
+      // Every upload goes through here, and only to a repo that is private right now.
+      async send(path, text, sha, message) {
+        const conn = s.conn;
+        if (!conn) throw new C.GitHubError('other', 'This space was disconnected.');
+        const client = new C.GitHub(conn);
+        if (!(Date.now() - s.checked < 30000)) {
+          conn.exposed = !(await client.repo()).private;
+          s.checked = conn.exposed ? 0 : Date.now();
+        }
+        if (conn.exposed) {
+          setStatus(s, 'Repo is public', true);
+          throw new C.GitHubError('public', 'This repo is public, so anyone could read it. Make it private on GitHub, then press Refresh.');
+        }
+        const item = await client.put(path, text, sha, message);
+        if (s.conn !== conn) throw new C.GitHubError('other', 'The connection changed while saving. Check the note and save again.');
+        return item;
       },
       put(item) {
         const items = s.items.filter((i) => i.path !== item.path);
@@ -329,10 +359,11 @@
   const spaces = { personal: makeSpace('personal'), official: makeSpace('official') };
   let space = localStorage.getItem('prompts.space') === 'official' ? spaces.official : spaces.personal;
   let filter = 'all';
-  let tag = ''; // narrows the list: a tag, or 'is:open' / 'is:solved' for cases
-  let place = { name: 'home' }; // the dashboard or the list: where Back leads
+  let tag = ''; // narrows the list: a tag, 'is:open' / 'is:solved' for cases, or 'in:' and a book
+  let place = { name: 'home' }; // the dashboard, the list or the Playbook: where Back leads
   let view = place;
   let isDirty = () => false;
+  const isTop = () => view.name === 'list' || view.name === 'shelf';
 
   async function mayLeave() {
     if (!isDirty()) return true;
@@ -351,7 +382,7 @@
     }
     if (!pushed || !ready) return;
     pushed = false;
-    if (!(await go(view.name === 'list' ? { name: 'home' } : place))) { pushed = true; history.pushState(null, ''); }
+    if (!(await go(isTop() ? { name: 'home' } : place))) { pushed = true; history.pushState(null, ''); }
   });
 
   async function go(next, { force } = {}) {
@@ -359,12 +390,14 @@
     if (view.name === 'edit') view.drop();
     isDirty = () => false;
     // Opening something from the dashboard shows its own kind in the list beside it.
-    if (['home', 'settings', 'library'].includes(view.name) && (next.name === 'note' || next.name === 'edit')) {
-      filter = next.path ? C.kindOf(next.path) : next.kind;
+    // So does a page made from a case, which belongs to another list.
+    const itsKind = next.path ? C.kindOf(next.path) : C.BOOKS[next.kind] ? 'book' : next.kind;
+    if ((next.name === 'note' || next.name === 'edit') && (['home', 'settings', 'library', 'shelf'].includes(view.name) || (filter !== 'all' && filter !== itsKind))) {
+      filter = itsKind;
       tag = '';
       $('q').value = '';
     }
-    if (next.name === 'home' || next.name === 'list') place = next;
+    if (['home', 'list', 'shelf'].includes(next.name)) place = next;
     view = next;
     document.body.dataset.view = next.name;
     const reading = next.name !== 'home';
@@ -427,7 +460,7 @@
   // Redraws an open note only if it really changed.
   function refreshNote() {
     if (view.repaint) view.repaint();
-    else if (view.name === 'list' || (view.name === 'note' && view.item?.text !== space.find(view.path)?.text)) renderMain();
+    else if (isTop() || (view.name === 'note' && view.item?.text !== space.find(view.path)?.text)) renderMain();
   }
 
   async function sync(s, quiet) {
@@ -441,6 +474,7 @@
       try {
         const info = await s.client().repo();
         conn.exposed = !info.private;
+        s.checked = conn.exposed ? 0 : Date.now();
         if (conn.exposed) throw new C.GitHubError('public', `${conn.owner}/${conn.repo} is now public, so anyone can read your notes. Saving is stopped. Make the repo private on GitHub, then press Refresh.`);
         conn.branch = info.default_branch;
         const items = await s.client().pull(conn.items);
@@ -468,10 +502,9 @@
       const item = { path, sha: null, text };
       return (await s.put(item)) ? item : null;
     }
-    if (s.conn.exposed) { toast('Not saved: this repo is public. Make it private on GitHub, then press Refresh.'); return null; }
     try {
       return await s.enqueue(async () => {
-        const item = await s.client().put(path, text, baseSha, message);
+        const item = await s.send(path, text, baseSha, message);
         s.conn.synced = Date.now();
         s.put(item);
         setStatus(s, 'Synced with GitHub');
@@ -496,7 +529,7 @@
         const note = C.parseNote(text, path);
         const copyTitle = gone ? title : `${title} (copy)`;
         const taken = [...s.items.map((i) => i.path), ...(theirs ? [path] : [])];
-        return save(s, C.newPath(C.kindOf(path), copyTitle, taken), null,
+        return save(s, C.newPath(C.homeOf(path), copyTitle, taken), null,
           C.writeNote({ ...note, title: copyTitle }), `Add ${copyTitle}`);
       }
       return null;
@@ -511,9 +544,9 @@
       const same = s.find(item.path);
       if (!same || same.text !== item.text) {
         const note = noteOf(item);
-        const path = same ? C.newPath(C.kindOf(item.path), note.title, s.items.map((i) => i.path)) : item.path;
+        const path = same ? C.newPath(C.homeOf(item.path), note.title, s.items.map((i) => i.path)) : item.path;
         try {
-          await s.enqueue(async () => s.put(await s.client().put(path, item.text, null, `Add ${note.title}`)));
+          await s.enqueue(async () => s.put(await s.send(path, item.text, null, `Add ${note.title}`)));
         } catch (e) {
           setStatus(s, 'Upload stopped', true);
           toast(`Uploaded ${sent} of ${list.length}. ${e.message} The rest are still on this device; upload them from Settings.`);
@@ -553,7 +586,8 @@
 
   // ---------- Top bar and list ----------
 
-  const KINDS = { recipe: 'Recipes', case: 'Cases', note: 'Notes' };
+  const KINDS = { recipe: 'Recipes', case: 'Cases', note: 'Notes', book: 'Playbook' };
+  const BOOK = Object.fromEntries(window.PLAYBOOK.map((b) => [b.id, b]));
   const NAV = [['home', 'Home'], ['all', 'Everything'], ...Object.entries(KINDS)];
   const round = (name, label, onclick, hint, cls = '') =>
     button([svg(name), h('span', { class: 'label' }, label)], onclick, `round ${cls}`, { 'aria-label': label, title: hint || label });
@@ -569,7 +603,7 @@
       h('div', { class: 'foot' },
         h('span', { id: 'sync' }),
         space.conn && round('refresh', 'Refresh', () => sync(space), 'Refresh from GitHub (shortcut: S)'),
-        key && round('lock', 'Lock', () => lockNow(), 'Lock (shortcut: L)'),
+        key && round('lock', 'Lock', () => lockNow(true), 'Lock (shortcut: L)'),
         round(isDark() ? 'sun' : 'moon', 'Theme', flipTheme, '', 'theme'),
         round('help', 'Keyboard shortcuts', showShortcuts, 'Keyboard shortcuts (?)', 'keys'),
         round('settings', space.conn ? 'Settings' : 'Connect GitHub', () => go({ name: 'settings' }), '', 'gear')));
@@ -582,10 +616,10 @@
   function renderNav() {
     const nav = $('nav');
     if (!nav) return;
-    const now = view.name === 'home' ? 'home' : view.name === 'settings' ? '' : view.name === 'library' ? 'recipe' : filter;
+    const now = view.name === 'home' ? 'home' : view.name === 'settings' ? '' : view.name === 'library' ? 'recipe' : view.name === 'shelf' ? 'book' : filter;
     const counts = { all: space.items.length };
     for (const i of space.items) counts[C.kindOf(i.path)] = (counts[C.kindOf(i.path)] || 0) + 1;
-    const open = (id) => () => (id === 'home' ? go({ name: 'home' }) : browse(id));
+    const open = (id) => () => (id === 'home' ? go({ name: 'home' }) : id === 'book' ? go({ name: 'shelf' }) : browse(id));
     const link = (where) => ([id, label]) => button(
       [svg(id), h('span', { class: 'label' }, label), id !== 'home' && h('span', { class: 'count' }, String(counts[id] || 0))].filter(Boolean),
       open(id), '', { 'aria-current': now === id ? 'page' : null, 'data-k': `${where}-${id}` });
@@ -595,17 +629,31 @@
     $('tabs').replaceChildren(...tabs);
   }
 
-  // One button for all three kinds, each explained, so nobody has to know the difference beforehand.
+  // One button for every kind, each explained, so nobody has to know the difference beforehand.
   async function create() {
     const option = (kind, title, text) => [[svg(kind), h('span', {}, h('strong', {}, title), h('small', {}, text))], kind, 'option'];
     const kind = await ask('What would you like to add?', h('span', { class: 'sr' }, 'Choose one'), [
-      option('note', 'Note', 'Anything worth remembering'),
-      option('case', 'Case', 'A problem you are working on, to continue in any AI'),
-      option('recipe', 'Recipe', 'A prompt you use again, with blanks to fill in'),
+      option('note', 'Note', 'Something I want to remember'),
+      option('case', 'Case', 'A problem I am working on'),
+      option('recipe', 'Recipe', 'A prompt I use again, with blanks to fill in'),
+      option('book', 'Playbook page', 'Something I know: a command, runbook, decision or lesson'),
       option('all', 'Expert template', 'A ready prompt where the AI acts as a specialist'),
       ['Cancel', null]]);
-    if (kind) go(kind === 'all' ? { name: 'library' } : { name: 'edit', kind });
+    if (kind === 'book') createPage();
+    else if (kind) go(kind === 'all' ? { name: 'library' } : { name: 'edit', kind });
   }
+
+  async function createPage() {
+    const id = await ask('Which book does it go in?', h('span', { class: 'sr' }, 'Choose one'), [
+      ...window.PLAYBOOK.map((b) => [[h('span', { class: `swatch b-${b.id}` }), h('span', {}, h('strong', {}, b.title), h('small', {}, b.about))], b.id, 'option']),
+      ['Cancel', null]]);
+    if (id) newPage(id);
+  }
+
+  // Opens the editor with the book's outline already filled in.
+  const newPage = (id, from = {}) => go({ name: 'edit', kind: id, from: {
+    title: id === 'about' && !pagesOf(id).length ? 'About me' : '', tags: [], aliases: [], extra: [], status: '', ...from, body: BOOK[id].outline } });
+  const pagesOf = (id) => C.search(space.items.filter((i) => C.bookOf(i.path) === id).map((i) => ({ path: i.path, note: noteOf(i) })), '', space.data.usage);
 
   async function switchTo(s) {
     if (s === space || !(await go({ name: place.name }))) return;
@@ -630,16 +678,17 @@
   function icon(path, note) {
     const kind = C.kindOf(path);
     const solved = kind === 'case' && note.status === 'solved';
-    return h('span', { class: `kind k-${solved ? 'solved' : kind}` }, svg(solved ? 'solved' : kind));
+    return h('span', { class: `kind k-${solved ? 'solved' : kind} b-${C.bookOf(path)}` }, svg(solved ? 'solved' : kind));
   }
 
   function entry({ path, note }, extra, query = $('q').value) {
-    const kind = { recipe: 'Recipe', note: 'Note', case: note.status === 'solved' ? 'Solved case' : 'Open case' }[C.kindOf(path)];
+    const named = ['case', 'book'].includes(C.kindOf(path));
+    const kind = { recipe: 'Recipe', note: 'Note', book: BOOK[C.bookOf(path)]?.title || 'Playbook', case: note.status === 'solved' ? 'Solved case' : 'Open case' }[C.kindOf(path)];
     return button([
       icon(path, note),
       h('span', { class: 'words' }, h('strong', {}, note.title),
         h('span', { class: 'preview' }, C.preview(note, query)),
-        h('span', { class: 'chips' }, h('span', { class: C.kindOf(path) === 'case' ? 'kindname' : 'sr' }, kind), note.tags.map((t) => h('span', { class: 'chip' }, t)))),
+        h('span', { class: 'chips' }, h('span', { class: named ? `kindname k-${C.kindOf(path)}` : 'sr' }, kind), note.date && h('span', { class: 'chip' }, niceDate(note.date)), note.tags.map((t) => h('span', { class: 'chip' }, t)))),
       note.favorite && h('span', { class: 'star', role: 'img', 'aria-label': 'Favorite' }, '\u2605'),
     ].filter(Boolean), () => go({ name: 'note', path }), 'entry', extra);
   }
@@ -650,14 +699,17 @@
     const el = h('section', { class: 'seen', 'aria-live': 'polite', hidden: true });
     let timer;
     let shown = '';
-    const look = (text) => {
-      const pool = s.items.filter((i) => i.path !== ownPath && C.kindOf(i.path) !== 'recipe').map((i) => ({ path: i.path, note: noteOf(i) }));
+    // Every lesson has the same headings, so those say nothing about what it is about.
+    const fixed = new Set(window.PLAYBOOK.flatMap((b) => b.outline.split('\n')));
+    const look = (typed) => {
+      const text = typed.split('\n').filter((l) => !fixed.has(l.trim())).join('\n');
+      const pool = s.items.filter((i) => i.path !== ownPath && C.kindOf(i.path) !== 'recipe' && C.bookOf(i.path) !== 'about').map((i) => ({ path: i.path, note: noteOf(i) }));
       const found = C.similar(pool, text);
       const now = JSON.stringify(found.map((e) => [e.path, e.shared]));
       if (now === shown) return; // leave an opened one alone while you type
       shown = now;
       el.hidden = !found.length;
-      el.replaceChildren(h('h2', {}, "You've seen this before"), h('div', { class: 'group' }, found.map((e) => h('details', {},
+      el.replaceChildren(h('h2', {}, "I've seen this before"), h('div', { class: 'group' }, found.map((e) => h('details', {},
         h('summary', {}, icon(e.path, e.note), h('span', { class: 'words' }, h('strong', {}, e.note.title),
           h('span', { class: 'preview' }, `${e.note.status === 'solved' ? 'Solved. ' : ''}Also mentions ${e.shared.slice(0, 4).join(', ')}`))),
         rich(C.latestHandoff(e.note.body))))));
@@ -669,8 +721,29 @@
     const entries = space.items
       .filter((i) => filter === 'all' || C.kindOf(i.path) === filter)
       .map((item) => ({ path: item.path, note: noteOf(item) }))
-      .filter((e) => !tag || (tag.startsWith('is:') ? (e.note.status === 'solved') === (tag === 'is:solved') : e.note.tags.includes(tag)));
+      .filter((e) => !tag || (tag.startsWith('in:') ? C.bookOf(e.path) === tag.slice(3) : tag.startsWith('is:') ? (e.note.status === 'solved') === (tag === 'is:solved') : e.note.tags.includes(tag)));
     return C.search(entries, $('q').value, space.data.usage);
+  }
+
+  // Long lists are shown in pages. Search and filters still look at everything.
+  const PAGE = 50;
+  const pagesIn = (total) => Math.max(1, Math.ceil(total / PAGE));
+  function pager(total, at, pick) {
+    if (total <= PAGE) return null;
+    const turn = (to, name, label) => button([svg(name)], () => pick(to), 'round', { 'aria-label': label, title: label, disabled: to < 0 || to >= pagesIn(total), 'data-k': `page-${name}` });
+    return h('div', { class: 'pager', role: 'group', 'aria-label': 'Pages' }, turn(at - 1, 'back', 'Previous page'),
+      h('span', { 'aria-live': 'polite' }, `${at * PAGE + 1}\u2013${Math.min(total, (at + 1) * PAGE)} of ${total}`),
+      turn(at + 1, 'next', 'Next page'));
+  }
+  const foot = h('div', { id: 'pager' });
+  $('side').append(foot);
+  let page = 0;
+  let pagedFor = ''; // what the pages belong to: a new search starts at page 1
+  let pagedPath;
+  function turnTo(to) {
+    page = to;
+    renderList();
+    $('list').scrollTop = 0;
   }
 
   function renderList() {
@@ -681,10 +754,11 @@
     const often = new Map();
     mine.forEach((n) => new Set(n.tags).forEach((t) => often.set(t, (often.get(t) || 0) + 1)));
     const tags = [...often].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).slice(0, 5).map(([t]) => t);
-    if (tag && !tag.startsWith('is:') && !tags.includes(tag)) tags.unshift(tag);
-    const pills = [['', 'All'], ...(filter === 'case' ? [['is:open', 'Open'], ['is:solved', 'Solved']] : []), ...tags.map((t) => [t, t])];
+    if (tag && !/^i[sn]:/.test(tag) && !tags.includes(tag)) tags.unshift(tag);
+    const pills = [['', 'All'], ...(filter === 'case' ? [['is:open', 'Open'], ['is:solved', 'Solved']] : []),
+      ...(filter === 'book' ? window.PLAYBOOK.filter((b) => pagesOf(b.id).length).map((b) => [`in:${b.id}`, b.title]) : []), ...tags.map((t) => [t, t])];
     $('listname').replaceChildren(h('h2', {}, KINDS[filter] || 'Everything'),
-      filter === 'all' ? round('plus', 'New', create) : round('plus', `New ${filter}`, () => go({ name: 'edit', kind: filter })));
+      filter === 'all' ? round('plus', 'New', create) : filter === 'book' ? round('plus', 'New page', createPage) : round('plus', `New ${filter}`, () => go({ name: 'edit', kind: filter })));
     $('q').placeholder = filter === 'all' ? 'Search everything' : `Search ${KINDS[filter].toLowerCase()}`;
     $('filters').hidden = pills.length < 3;
     const across = $('filters').scrollLeft;
@@ -692,10 +766,18 @@
       button(label, () => { tag = id; renderList(); }, '', { 'aria-pressed': String(tag === id), 'data-k': `pill-${id}` })));
     $('filters').scrollLeft = across;
     const rows = results();
+    const now = JSON.stringify([space.id, filter, tag, $('q').value]);
+    if (now !== pagedFor) page = 0;
+    const open = rows.findIndex((r) => r.path === view.path);
+    if (view.path !== pagedPath && open >= 0) page = Math.floor(open / PAGE); // the page with the note just opened
+    pagedFor = now;
+    pagedPath = view.path;
+    page = Math.min(page, pagesIn(rows.length) - 1);
+    foot.replaceChildren(pager(rows.length, page, turnTo) || '');
     const none = () => h('li', { class: 'none' },
       h('p', {}, $('q').value || tag ? 'Nothing matches here.' : 'Nothing here yet.'),
       ($('q').value || tag) && (filter !== 'all' || tag) && button('Search everything', () => { filter = 'all'; tag = ''; renderList(); $('q').focus(); }));
-    $('list').replaceChildren(...(rows.length ? rows.map((row) =>
+    $('list').replaceChildren(...(rows.length ? rows.slice(page * PAGE, (page + 1) * PAGE).map((row) =>
       h('li', {}, entry(row, { 'aria-current': String(view.path === row.path), 'data-k': row.path }))) : [none()]));
     // Redrawing replaces the buttons, so give the keyboard its place back.
     if (focused) [...document.querySelectorAll('[data-k]')].find((b) => b.dataset.k === focused)?.focus();
@@ -704,7 +786,7 @@
   // ---------- Formatted text ----------
 
   // Shows simple Markdown by building elements, so text in a note can never run as HTML.
-  const INLINE = /(`[^`\n]+`|\*\*[^*\n]+\*\*|\[[^\]\n]+\]\(https?:\/\/[^\s)]+\)|https?:\/\/[^\s<>()\[\]`"']*[^\s<>()\[\]`"'.,;:!?])/;
+  const INLINE = /(`[^`\n]+`|\*\*[^*\n]+\*\*|\[[^\[\]\n]+\]\(https?:\/\/[^\s)]+\)|https?:\/\/[^\s<>()\[\]`"']*[^\s<>()\[\]`"'.,;:!?])/;
   function inline(text) {
     const link = (label, href) => h('a', { href, title: href, target: '_blank', rel: 'noopener noreferrer' }, label);
     return text.split(INLINE).filter(Boolean).map((part) => {
@@ -727,7 +809,8 @@
       if (!line.trim()) lines.shift();
       else if (/^\s*```/.test(line)) {
         lines.shift();
-        out.append(h('pre', {}, take((l) => !/^\s*```/.test(l)).join('\n')));
+        const code = take((l) => !/^\s*```/.test(l)).join('\n');
+        out.append(h('div', { class: 'code' }, h('pre', {}, code), button('Copy', () => copy(code, 'Copied'), '', { 'aria-label': 'Copy this block' })));
         lines.shift();
       } else if (/^\s*#{1,6}\s/.test(line)) out.append(h('h3', {}, inline(lines.shift().replace(/^\s*#+\s+/, ''))));
       else if (/^\s*([-*_])\1{2,}\s*$/.test(line)) { lines.shift(); out.append(h('hr')); }
@@ -746,10 +829,10 @@
 
   // ---------- Main pages ----------
 
-  const back = () => button([svg('back'), place.name === 'list' ? 'Back to list' : 'Home'], () => go(place), 'back');
+  const back = () => button([svg('back'), { list: 'Back to list', shelf: 'Playbook' }[place.name] || 'Home'], () => go(place), 'back');
 
   function renderMain() {
-    const page = { home: homePage, library: libraryPage, list: listPage, note: notePage, edit: editPage, settings: settingsPage }[view.name]();
+    const page = { home: homePage, library: libraryPage, shelf: shelfPage, list: listPage, note: notePage, edit: editPage, settings: settingsPage }[view.name]();
     $('main').replaceChildren(page);
   }
 
@@ -775,39 +858,84 @@
         card('recipe', `${of('recipe').length} ready to use`),
         card('case', `${openCases.length} open`),
         card('note', `${of('note').length} saved`)),
+      h('section', { class: 'panel full' },
+        h('div', { class: 'panelhead' }, h('h2', {}, 'Playbook'), button('See all', () => go({ name: 'shelf' }))),
+        h('div', { class: 'desk' }, shelf('', (id) => go({ name: 'shelf', book: id })), aboutCorner())),
       h('div', { class: 'col' },
         panel('Continue a case', openCases.length > 3 && button('See all', () => browse('case', { only: 'is:open' })),
           openCases.length ? h('div', { class: 'group' }, openCases.slice(0, 3).map((e) => entry(e)))
-            : h('div', { class: 'empty' }, h('p', { class: 'soft' }, 'No open cases. Start one when a problem needs more than one sitting.'),
+            : h('div', { class: 'empty' }, h('p', { class: 'soft' }, 'Nothing open right now.'),
               button('New case', () => go({ name: 'edit', kind: 'case' })))),
         h('section', { class: 'panel handoff' },
-          h('div', { class: 'panelhead' }, h('h2', {}, 'Switching to another AI?')),
+          h('div', { class: 'panelhead' }, h('h2', {}, 'Moving to another AI')),
           h('ol', { class: 'steps' },
-            h('li', {}, h('p', {}, 'Ask the AI you are leaving for a summary.'), button('Copy request', copyHandoff, 'primary')),
-            h('li', {}, h('p', {}, 'Save its answer as a case. Take out anything private.'),
+            h('li', {}, h('p', {}, 'Get a summary from the AI I am using now.'), button('Copy request', copyHandoff, 'primary')),
+            h('li', {}, h('p', {}, 'Save it as a case, without anything private.'),
               button('New case', () => go({ name: 'edit', kind: 'case' }))),
-            h('li', {}, h('p', {}, 'Open the case and copy it into the next AI.'),
+            h('li', {}, h('p', {}, 'Copy that case into the next AI.'),
               button('Show cases', () => browse('case')))))),
       panel('Start with a recipe', h('div', { class: 'row' }, button('Expert templates', () => go({ name: 'library' })), button('See all', () => browse('recipe'))),
         of('recipe').length ? h('div', { class: 'group pair' }, of('recipe').slice(0, 6).map((e) => entry(e)))
-          : h('div', { class: 'empty' }, h('p', { class: 'soft' }, 'A recipe is a prompt you use again, with blanks to fill in.'),
+          : h('div', { class: 'empty' }, h('p', { class: 'soft' }, 'Prompts I use again will show up here.'),
             button('New recipe', () => go({ name: 'edit', kind: 'recipe' })))),
       space.id === 'official' && h('p', { class: 'warn full' },
         'Official space: connect only a repo your employer approves for work data, and paste cases only into AIs approved for it.'),
     ].filter(Boolean);
   }
 
+  // A few random notes, decisions and lessons drift on Home, so old ones come back to mind.
+  // New ones each time Home opens. They move by CSS alone, so they cost nothing while you work.
+  const FLOAT = 'prompts.float';
+  let lastFloats = [];
+  function floats() {
+    const el = h('div', { class: 'floats' });
+    const draw = () => {
+      const pool = space.items.filter((i) => C.kindOf(i.path) === 'note' || BOOK[C.bookOf(i.path)]?.recall);
+      if (!pool.length) { el.replaceChildren(); return; }
+      if (localStorage.getItem(FLOAT) === 'off') {
+        el.replaceChildren(button('Show reminders', () => { localStorage.removeItem(FLOAT); draw(); }, 'quiet'));
+        return;
+      }
+      const fresh = pool.filter((i) => !lastFloats.includes(i.path));
+      const from = fresh.length >= 4 ? fresh : [...pool];
+      const picks = [];
+      while (from.length && picks.length < 4) {
+        const [item] = from.splice(Math.floor(Math.random() * from.length), 1);
+        if (!C.findSecrets(item.text).length) picks.push(item); // never put a password on display
+      }
+      lastFloats = picks.map((i) => i.path);
+      el.replaceChildren(...picks.map((item) => {
+        const note = noteOf(item);
+        const book = BOOK[C.bookOf(item.path)];
+        const text = (book && C.underHeading(note.body, book.recall)) || C.preview(note, '');
+        return button([
+          h('small', {}, [book ? book.one[0].toUpperCase() + book.one.slice(1) : 'Note', niceDate(note.date || note.created)].filter(Boolean).join(', ')),
+          h('strong', {}, note.title), h('span', {}, text),
+        ], () => go({ name: 'note', path: item.path }), `slip b-${book ? book.id : 'note'}`);
+      }), h('div', { class: 'row' },
+        pool.length > 1 && button('Shuffle', draw, 'quiet'),
+        button('Hide', () => { localStorage.setItem(FLOAT, 'off'); draw(); }, 'quiet', { title: 'Hide these, for example while sharing your screen' })));
+    };
+    draw();
+    return { el, draw };
+  }
+
   // Searching here shows the matches in place, so you stay on Home until you open one.
   function homePage() {
     const here = view; // keeps the words typed, for when you come back from a result
     const below = h('div', { class: 'below' });
+    const slips = floats();
     const q = h('input', { type: 'search', placeholder: 'Search everything', 'aria-label': 'Search everything', value: here.q || '', autocomplete: 'off', spellcheck: 'false' });
     const matches = () => C.search(space.items.map((item) => ({ path: item.path, note: noteOf(item) })), q.value, space.data.usage);
     const paint = () => {
       here.q = q.value;
       const searching = !!q.value.trim();
       page.classList.toggle('searching', searching);
-      if (!searching) { below.replaceChildren(...dashboard()); return; }
+      if (!searching) {
+        below.replaceChildren(...dashboard());
+        if (!slips.el.childElementCount) slips.draw(); // the first sync brought some
+        return;
+      }
       const found = matches();
       below.replaceChildren(h('section', { class: 'panel full', 'aria-live': 'polite' },
         h('div', { class: 'panelhead' },
@@ -833,12 +961,94 @@
       h('section', { class: 'panel hero' },
         h('span', { class: 'orb big' }),
         h('h1', {}, `${greeting()}${greeting().endsWith('?') ? '' : '.'} `, h('strong', {}, 'What are you working on?')),
-        h('label', { class: 'searchpill' }, svg('search'), q, h('kbd', { class: 'keys' }, 'Ctrl K'))),
+        h('label', { class: 'searchpill' }, svg('search'), q, h('kbd', { class: 'keys' }, 'Ctrl K')), slips.el),
       below);
     here.repaint = paint; // after a sync, without touching the search box
     here.find = () => { q.focus(); q.select(); };
     paint();
     return page;
+  }
+
+  // ---------- Playbook: five books on a shelf, apart from recipes, cases and notes ----------
+
+  // Each book gets thicker with its pages.
+  function shelf(now, pick) {
+    return h('div', { class: 'shelf', role: 'group', 'aria-label': 'Books' }, window.PLAYBOOK.map((b) => {
+      const n = pagesOf(b.id).length;
+      const el = button([h('span', { class: 'spine' }, b.title), h('span', { class: 'pages' }, String(n))], () => pick(b.id), `book b-${b.id}`,
+        { 'aria-pressed': now ? String(now === b.id) : null, 'aria-label': `${b.title}, ${n} ${n === 1 ? 'page' : 'pages'}`, 'data-k': `book-${b.id}` });
+      el.style.flexGrow = String(10 + Math.min(n, 12));
+      return el;
+    }));
+  }
+
+  // The profile is what makes every AI useful at once, so Home asks for it first.
+  function aboutCorner() {
+    const me = pagesOf('about')[0];
+    return h('div', { class: 'corner' },
+      h('p', { class: 'soft' }, me ? "New AI chat? I paste this first, so I don't have to explain myself again."
+        : 'What I know and how I work. First page to write: About me.'),
+      h('div', { class: 'row' },
+        me ? button('Copy About me', copyAbout, 'primary') : button('Set up About me', () => go({ name: 'shelf', book: 'about' }), 'primary'),
+        button('New page', createPage)));
+  }
+
+  // The profile to use, or null. Asks when there are several, and offers to make the first one.
+  async function pickAbout() {
+    const all = pagesOf('about');
+    if (all.length === 1) return all[0];
+    if (!all.length) {
+      if (await ask('Set up About me first?', 'A short profile that goes above the prompt: my work, and how I like answers.',
+        [['Set it up', true, 'primary'], ['Not now', null]])) go({ name: 'shelf', book: 'about' });
+      return null;
+    }
+    return ask('Which profile?', h('span', { class: 'sr' }, 'Choose one'), [...all.slice(0, 6).map((e) => [e.note.title, e]), ['Cancel', null]]);
+  }
+  async function copyAbout() {
+    const s = space;
+    const me = await pickAbout();
+    if (me && await copy(C.aboutPrompt(me.note.body), 'Copied. Paste it first in a new chat.')) s.used(me.path);
+  }
+
+  async function interview() {
+    if (await copy(window.INTERVIEW, 'Copied. Paste it into an AI, answer its questions, then paste the result here.')) newPage('about');
+  }
+
+  // A solved case is the best moment to keep what it taught you.
+  async function turnInto(id, note) {
+    const b = BOOK[id];
+    const how = await ask(`Make a ${b.one} from this case`,
+      'An AI can rewrite it for you. The request includes the whole case, so check it for private details before you paste it.',
+      [['Copy request for an AI', 'ai', 'primary'], ['Write it myself', 'me'], ['Cancel', null]]);
+    if (!how) return;
+    if (how === 'ai' && !(await copy(C.rewritePrompt(b.one, b.outline, note.title, note.body), 'Copied. Paste it into an AI, then paste its answer here.'))) return;
+    newPage(id, { title: note.title, tags: note.tags, aliases: note.aliases });
+  }
+
+  function shelfPage() {
+    const b = BOOK[view.book] || BOOK[pagesOf('about').length ? 'lesson' : 'about'];
+    const pages = pagesOf(b.id);
+    const day = (e) => e.note.date || e.note.created;
+    if (b.dated) pages.sort((x, y) => day(y).localeCompare(day(x))); // newest first
+    const pick = (id) => {
+      go({ name: 'shelf', book: id });
+      $('main').querySelector(`.book.b-${id}`)?.focus({ preventScroll: true });
+    };
+    const here = view;
+    const at = here.at = Math.min(here.at || 0, pagesIn(pages.length) - 1);
+    return h('div', { class: 'stack wide' },
+      h('div', { class: 'overview' }, h('h1', {}, 'Playbook'),
+        h('p', { class: 'soft' }, 'What I know and how I work.')),
+      h('div', { class: 'desk' }, shelf(b.id, pick),
+        h('section', { class: `opened b-${b.id}` },
+          h('h2', {}, b.title), h('p', { class: 'soft' }, b.about),
+          pages.length > 0 && h('div', { class: 'group' }, pages.slice(at * PAGE, (at + 1) * PAGE).map((e) => entry(e, {}, ''))),
+          pager(pages.length, at, (to) => { here.at = to; renderMain(); $('main').scrollTop = 0; }),
+          h('div', { class: 'row' }, b.id === 'about'
+            ? [pages.length ? button('Copy About me', copyAbout, 'primary') : button('Let an AI interview me', interview, 'primary'),
+              button(pages.length ? 'Add another profile' : 'Write it myself', () => newPage('about'))]
+            : button([svg('plus'), `New ${b.one}`], () => newPage(b.id), 'primary')),
+          h('details', { open: !pages.length && b.id !== 'about' }, h('summary', {}, 'See an example'), rich(b.example)))));
   }
 
   // ---------- Expert templates ----------
@@ -865,7 +1075,7 @@
       const left = window.TEMPLATES.filter((t) => !mine(t));
       page.replaceChildren(back(),
         h('h1', {}, 'Expert templates'),
-        h('p', { class: 'soft' }, 'The AI works the way that expert would. Add one and fill in the blanks. To make a specific version, fill in the parts that stay the same and press Save as new.'),
+        h('p', { class: 'soft' }, 'Experts I can ask. For my own version, fill in the parts that stay the same and press Save as new.'),
         h('div', { class: 'row' }, left.length > 1 ? button(`Add all ${left.length}`, () => run(left)) : h('span', { class: 'soft' }, left.length ? '' : 'All of them are in your recipes.')),
         ...groups.flatMap((g) => [h('h2', {}, g), h('div', { class: 'templates' }, window.TEMPLATES.filter((t) => t.group === g).map((t) => {
           const item = mine(t);
@@ -882,15 +1092,17 @@
   // Beside the list on wide screens, before anything is opened.
   function listPage() {
     const about = {
-      all: 'Pick something from the list, or search by any word you remember.',
-      recipe: 'Prompts you use again. Open one, fill in the blanks and copy it into any AI.',
-      case: 'Problems in progress. Each one keeps the facts, so any AI can carry on from there.',
-      note: 'Anything worth remembering. Notes come up again when you write about the same thing.',
+      all: 'Everything I have saved, in one list.',
+      recipe: 'Prompts I use again. Fill in the blanks, copy, paste.',
+      case: 'Problems I am still working on, with the facts so far.',
+      note: 'Things I want to remember.',
+      book: 'What I know and how I work.',
     }[filter];
     return h('div', { class: 'overview' },
-      h('div', { class: `art k-${filter}` }),
+      filter !== 'book' && h('div', { class: `art k-${filter}` }),
       h('h1', {}, KINDS[filter] || 'Everything'), h('p', { class: 'soft' }, about),
       h('div', { class: 'row' }, filter === 'all' ? button([svg('plus'), 'New'], create, 'primary')
+        : filter === 'book' ? button('Open the shelf', () => go({ name: 'shelf' }), 'primary')
         : button([svg('plus'), `New ${filter}`], () => go({ name: 'edit', kind: filter }), 'primary'),
       filter === 'recipe' && button('Expert templates', () => go({ name: 'library' }))));
   }
@@ -909,8 +1121,10 @@
     const kind = C.kindOf(item.path);
     const isCase = kind === 'case';
     const isRecipe = kind === 'recipe';
+    const book = BOOK[C.bookOf(item.path)];
+    const isAbout = book?.id === 'about';
     const body = isRecipe ? h('pre', { class: 'note' }) : rich(isCase ? C.latestHandoff(note.body) : withoutTitle(note));
-    const values = view.values ||= {}; // kept when the page is redrawn
+    const values = view.values ||= Object.create(null); // kept when the page is redrawn
     const blanks = isRecipe ? C.findBlanks(note.body) : [];
 
     const paint = () => {
@@ -922,13 +1136,14 @@
     paint();
 
     const seen = seenBefore(space, item.path);
-    seen.look(isRecipe ? Object.values(values).join('\n') : `${note.title}\n${note.body}`);
+    if (!isAbout) seen.look(isRecipe ? Object.values(values).join('\n') : `${note.title}\n${note.body}`);
 
-    const copyNote = async () => {
+    const copyNote = async (me) => {
       const s = space;
-      const text = isCase ? C.continuePrompt(note.title, note.body) : isRecipe ? C.fillBlanks(note.body, values) : note.body;
+      const plain = isAbout ? C.aboutPrompt(note.body) : isCase ? C.continuePrompt(note.title, note.body) : isRecipe ? C.fillBlanks(note.body, values) : note.body;
+      const text = me ? C.withAbout(me.note.body, plain) : plain;
       const left = blanks.filter((b) => !(values[b] || '').trim()).length;
-      if (await copy(text, left ? `Copied with ${left} blank${left > 1 ? 's' : ''} still empty` : kind === 'note' ? 'Copied' : 'Copied. Paste it into any AI.')) {
+      if (await copy(text, left ? `Copied with ${left} blank${left > 1 ? 's' : ''} still empty` : isCase || isRecipe || isAbout ? 'Copied. Paste it into any AI.' : 'Copied')) {
         s.used(item.path);
         renderList();
       }
@@ -951,7 +1166,8 @@
     });
     const edit = once(() => go({ name: 'edit', path: item.path }));
     const favorite = () => change({ favorite: !note.favorite }, `Update ${note.title}`);
-    Object.assign(view, { copy: copyNote, edit, favorite });
+    Object.assign(view, { copy: () => copyNote(), edit, favorite });
+    const copyAsMe = async () => { const me = await pickAbout(); if (me) copyNote(me); };
 
     const earlier = isCase && note.body.slice(note.body.indexOf('<!-- earlier handoffs -->') + 25).trim();
     const other = space === spaces.personal ? spaces.official : spaces.personal;
@@ -961,11 +1177,14 @@
         h('h1', {}, note.title),
         h('div', { class: 'row' },
           isCase && h('span', { class: 'soft' }, note.status === 'solved' ? 'Solved case' : 'Open case'),
-          note.updated && h('span', { class: 'soft' }, `Updated ${note.updated}`),
+          book && h('span', { class: 'soft' }, book.title),
+          book?.dated && note.date && h('span', { class: 'soft' }, `${book.dated}: ${niceDate(note.date)}`),
+          note.updated && h('span', { class: 'soft' }, `Updated ${niceDate(note.updated)}`),
           note.tags.map((t) => button(t, () => browse('all', { only: t }), 'tag'))))),
       h('div', { class: 'row tools' },
-        button({ case: 'Copy for next AI', recipe: 'Copy prompt', note: 'Copy note' }[kind], copyNote, 'primary', { title: 'Shortcut: Ctrl+Enter' }),
-        kind === 'note' && button('Copy for AI', () =>
+        button({ case: 'Copy for next AI', recipe: 'Copy prompt', note: 'Copy note', book: isAbout ? 'Copy for AI' : 'Copy page' }[kind], () => copyNote(), 'primary', { title: 'Shortcut: Ctrl+Enter' }),
+        (isRecipe || isCase) && button('Copy with About me', copyAsMe, '', { title: 'Puts your profile above it, so the AI knows who you are' }),
+        !isRecipe && !isCase && !isAbout && button('Copy for AI', () =>
           copy(C.notePrompt(note.title, note.body), 'Copied. Paste it into any AI and add your request at the end.')),
         isCase && button('Paste newer handoff', once(() => go({ name: 'edit', path: item.path, handoff: true }))),
         isCase && (note.status === 'solved'
@@ -978,6 +1197,9 @@
         '', { title: 'Makes a new recipe with the blanks you filled in. The original stays as it is.' }),
         isRecipe && button(`Copy to ${NAMES[other.id]}`, () => copyAcross(item, note, other)),
         button('Delete', once(() => removeNote(item, note)), 'danger')),
+      isCase && note.status === 'solved' && h('div', { class: 'keep' },
+        h('p', {}, h('strong', {}, 'Solved.'), ' What did I learn?'),
+        h('div', { class: 'row' }, ['lesson', 'runbook', 'decision'].map((id) => button([h('span', { class: `swatch b-${id}` }), BOOK[id].one[0].toUpperCase() + BOOK[id].one.slice(1)], () => turnInto(id, note))))),
       h('div', { class: blanks.length ? 'fill two' : 'fill' },
         blanks.length > 0 && h('div', { class: 'stack' }, blanks.map((b) => h('label', { class: 'field' },
           h('span', {}, b[0].toUpperCase() + b.slice(1)),
@@ -1028,7 +1250,8 @@
     const item = view.path && s.find(view.path);
     const note = item ? noteOf(item) : view.from || { title: '', tags: [], aliases: [], body: '', extra: [], status: '' };
     const draft = view.draft;
-    const kind = item ? C.kindOf(item.path) : view.kind;
+    const kind = item ? C.homeOf(item.path) : view.kind; // a kind, or the id of a book
+    const book = BOOK[kind];
     const base = draft && draft.path ? { path: draft.path, sha: draft.sha } : item; // the version being edited
     const isCase = kind === 'case';
     const isNote = kind === 'note';
@@ -1037,12 +1260,13 @@
     const title = h('input', { value: note.title, maxlength: 120, required: true });
     const tags = h('input', { value: note.tags.join(', ') });
     const aliases = h('input', { value: note.aliases.join(', ') });
-    const body = h('textarea', { rows: 16, value: handoff ? '' : note.body });
+    const body = h('textarea', { rows: book ? 24 : 16, value: handoff ? '' : note.body });
     const error = h('p', { class: 'error', role: 'alert' });
     const field = (label, hint, input) => h('label', { class: 'field' }, h('span', {}, label), hint && h('small', {}, hint), input);
-    const snapshot = () => JSON.stringify([title.value, tags.value, aliases.value, body.value]);
-    const inputs = [title, tags, aliases, body];
-    if (draft) inputs.forEach((input, i) => { input.value = draft.fields[i]; });
+    const date = book?.dated && h('input', { type: 'date', id: 'date', value: note.date || note.created || today() });
+    const inputs = [title, tags, aliases, body, date].filter(Boolean);
+    const snapshot = () => JSON.stringify(inputs.map((i) => i.value));
+    if (draft) inputs.forEach((input, i) => { input.value = draft.fields[i] ?? input.value; });
     const start = draft ? null : snapshot();
     isDirty = () => snapshot() !== start;
 
@@ -1062,11 +1286,12 @@
     };
     const seen = seenBefore(s, base?.path);
     const typed = () => `${title.value}\n${body.value}`;
-    if (kind !== 'recipe') seen.look(typed());
+    const looks = kind !== 'recipe' && kind !== 'about';
+    if (looks) seen.look(typed());
     const oninput = () => {
       clearTimeout(timer);
       timer = setTimeout(here.flush, 800);
-      if (kind !== 'recipe') seen.soon(typed());
+      if (looks) seen.soon(typed());
     };
 
     const split = (v) => [...new Set(v.split(',').map((x) => x.trim()).filter(Boolean))];
@@ -1077,7 +1302,10 @@
       if (submit.disabled) return;
       error.textContent = '';
       if (!title.value.trim() && !isNote) { error.textContent = 'Add a title.'; title.focus(); return; }
-      if (!body.value.trim()) { error.textContent = isCase ? 'Paste the handoff note.' : isNote ? 'Write something first.' : 'Write the prompt.'; body.focus(); return; }
+      if (!body.value.trim()) { error.textContent = isCase ? 'Paste the handoff note.' : isNote || book ? 'Write something first.' : 'Write the prompt.'; body.focus(); return; }
+      const page = book && C.cleanPage(body.value, book.outline);
+      if (book && C.isEmptyPage(page)) { error.textContent = 'Fill in at least one part.'; body.focus(); return; }
+      if (date?.validity.badInput) { error.textContent = 'Finish the date, or press Today.'; date.focus(); return; }
       const found = C.findSecrets(inputs.map((i) => i.value).join('\n'));
       if (found.length) {
         const ok = await ask('This may contain a secret', `It looks like it includes ${found.join(' and ')}. Anything saved to GitHub stays in its history, even if you delete it later.`,
@@ -1090,9 +1318,10 @@
         title: name,
         tags: split(tags.value),
         aliases: split(aliases.value),
-        body: handoff ? C.addHandoff(note.body, body.value, today()) : body.value,
+        body: handoff ? C.addHandoff(note.body, body.value, today()) : book ? page : body.value,
         status: isCase ? note.status || 'open' : note.status,
         extra: (note.extra || []).filter((l) => l !== 'sample: true'),
+        date: date ? date.value || today() : note.date,
         created: note.created || today(),
         updated: today(),
       });
@@ -1109,13 +1338,24 @@
       }
     };
 
-    setTimeout(() => { (handoff || (isNote && !item) ? body : title).focus(); if (here.from) title.select(); });
+    setTimeout(() => {
+      const first = handoff || (isNote && !item) || (book && !draft && title.value) ? body : title;
+      first.focus({ preventScroll: first === body });
+      if (here.from && (book ? first === body : true)) first.select(); // so pasting replaces the outline
+    });
     const form = h('form', { class: 'stack', onsubmit, oninput, novalidate: true },
-      h('h1', {}, handoff ? 'Paste newer handoff' : `${base ? 'Edit' : 'New'} ${kind}`),
+      h('h1', {}, handoff ? 'Paste newer handoff' : `${base ? 'Edit' : 'New'} ${book ? book.one : kind}`),
       field('Title', isNote ? 'Optional. Left empty, the first line is used.' : null, title),
-      field(isCase ? 'Handoff note' : isNote ? 'Note' : 'Prompt',
+      date && h('div', { class: 'field' }, h('label', { for: 'date' }, book.dated),
+        h('div', { class: 'row' }, date, button('Today', () => {
+          date.value = today();
+          date.dispatchEvent(new Event('input', { bubbles: true })); // so the draft keeps it
+        }))),
+      field(isCase ? 'Handoff note' : isNote ? 'Note' : book ? 'Page' : 'Prompt',
         handoff ? 'The current note moves to "Earlier handoffs" and stays searchable.'
           : isCase ? 'Remove passwords, keys, names and internal addresses.'
+            : kind === 'about' ? 'It goes to every AI you paste it into, so leave out your name, employer and customers. Hints in brackets disappear when you save.'
+            : book ? 'Fill in what you know and leave the rest. Hints in brackets disappear when you save.'
             : isNote ? "Don't keep passwords, bank details or ID numbers here."
             : 'Use {{double braces}} for parts that change each time.', body),
       seen.el,
@@ -1150,6 +1390,9 @@
       const where = C.parseRepo(repo.value);
       if (!where) { error.textContent = 'Enter the repo as owner/name, for example your-name/my-prompts.'; return; }
       if (!token.value.trim()) { error.textContent = 'Paste the token.'; return; }
+      if (/^gh[pousr]_/.test(token.value.trim()) && !(await ask('This token can reach more than this repo',
+        'It is an older type that usually opens every repo you have. A fine-grained token, starting with github_pat_, can be limited to this one.',
+        [['Use another token', null, 'primary'], ['Use it anyway', true, 'danger']]))) return;
       const key = (x) => `${x.owner}/${x.repo}`.toLowerCase();
       if (other.conn && key(other.conn) === key(where)) {
         error.textContent = `The ${NAMES[other.id]} space already uses this repo. Use a separate one.`;
@@ -1401,12 +1644,19 @@
     e.preventDefault();
     const all = [...$('list').querySelectorAll('button')];
     const to = all.indexOf(document.activeElement) + (e.key === 'ArrowDown' ? 1 : -1);
+    const turned = to < 0 ? page - 1 : to >= all.length ? page + 1 : page;
+    if (turned !== page && turned >= 0 && turned < pagesIn(results().length)) { // past the end: on to the next page
+      turnTo(turned);
+      const fresh = $('list').querySelectorAll('button');
+      fresh[to < 0 ? fresh.length - 1 : 0].focus();
+      return;
+    }
     (to < 0 ? $('q') : all[Math.min(to, all.length - 1)]).focus();
   });
 
   const SHORTCUTS = [
-    ['/ or Ctrl+K', 'Search'], ['1 2 3 4', 'Show all, recipes, cases, notes'], ['J and K', 'Next and previous in the list'],
-    ['N', 'New note'], ['R', 'New recipe'], ['C', 'New case'],
+    ['/ or Ctrl+K', 'Search'], ['1 2 3 4 5', 'Show all, recipes, cases, notes, Playbook'], ['J and K', 'Next and previous in the list'],
+    ['N', 'New note'], ['R', 'New recipe'], ['C', 'New case'], ['P', 'New Playbook page'],
     ['Ctrl+Enter', 'Copy the open note, or save while editing'], ['E', 'Edit'], ['F', 'Favorite'],
     ['Ctrl+S', 'Save while editing'], ['Esc', 'Cancel or go back'],
     ['S', 'Refresh from GitHub'], ['O', 'Switch Personal and Official'], ['L', 'Lock now'], ['T', 'Light or dark theme'], ['?', 'Show this list'],
@@ -1433,13 +1683,15 @@
     n: () => go({ name: 'edit', kind: 'note' }),
     r: () => go({ name: 'edit', kind: 'recipe' }),
     c: () => go({ name: 'edit', kind: 'case' }),
+    p: createPage,
+    5: () => go({ name: 'shelf' }),
     e: () => view.edit?.(),
     f: () => view.favorite?.(),
     j: () => step(1),
     k: () => step(-1),
     s: () => sync(space),
     o: () => switchTo(space === spaces.personal ? spaces.official : spaces.personal),
-    l: () => lockNow(),
+    l: () => lockNow(true),
     t: flipTheme,
     '?': showShortcuts,
   };
@@ -1464,7 +1716,7 @@
       e.preventDefault();
       if (document.activeElement === $('q') && $('q').value) { $('q').value = ''; renderList(); return; }
       if (typing && view.name !== 'edit') { document.activeElement.blur(); return; }
-      if (view.name !== 'home') go(view.leaveTo || (view.name === 'list' ? { name: 'home' } : place));
+      if (view.name !== 'home') go(view.leaveTo || (isTop() ? { name: 'home' } : place));
     } else if (!typing && !mod && !e.altKey && Object.keys(LETTERS).includes(e.key.toLowerCase())) {
       e.preventDefault();
       LETTERS[e.key.toLowerCase()]();
@@ -1474,6 +1726,7 @@
   // Another tab changed something: pick it up.
   window.addEventListener('storage', (e) => {
     if (e.key === LOCK || e.key === null) { if (!isDirty()) location.reload(); return; }
+    if (e.key === LOCK_ALL) { if (ready) lockNow(); return; }
     if (!e.key.startsWith('prompts.')) return;
     const s = spaces[e.key.split('.')[1]];
     if (!ready || !s || !/\.(local|github)$/.test(e.key)) return;
