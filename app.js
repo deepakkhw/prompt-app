@@ -16,14 +16,14 @@
     return;
   }
 
-  const today = () => {
-    const d = new Date();
-    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-  };
+  const dayText = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  const today = () => dayText(new Date());
+  // With the time, so several notes made on one day keep their order.
+  const stamp = () => `${today()} ${new Date().toTimeString().slice(0, 8)}`;
 
   // "2027-01-31" the way this device writes dates. Anything else, such as a date typed on GitHub, is shown as it is.
   const niceDate = (text) => {
-    const m = /^(\d{4})-(\d\d)-(\d\d)$/.exec(text);
+    const m = /^(\d{4})-(\d\d)-(\d\d)(?: \d\d:\d\d(?::\d\d)?)?$/.exec(text);
     return m ? new Date(m[1], m[2] - 1, m[3]).toLocaleDateString([], { day: 'numeric', month: 'short', year: 'numeric' }) : text;
   };
 
@@ -62,6 +62,14 @@
     help: 'M9 9.5a3 3 0 1 1 4.6 2.5c-1 .7-1.6 1.2-1.6 2.5M12 18v.1',
     back: 'M14.5 6 8.5 12l6 6',
     next: 'M9.5 6 15.5 12l-6 6',
+    sticky: 'M5 5h14v9l-5 5H5zM19 14h-5v5',
+    copy: 'M9 9h10v10H9zM15 9V5H5v10h4',
+    pin: 'M9 4.500h6l-.8 6 3.300 3.500h-11L9.8 10.500zM12 14v6',
+    archive: 'M4.5 5h15v4h-15zM6 9v10h12V9M10 12.500h4',
+    restore: 'M4.5 9.500h9a5 5 0 0 1 0 10H9M8.5 5.500l-4 4 4 4',
+    more: 'M5.5 12a.7.7 0 1 0 1.400 0 .7.7 0 1 0-1.400 0M11.300 12a.7.7 0 1 0 1.400 0 .7.7 0 1 0-1.400 0M17.100 12a.7.7 0 1 0 1.400 0 .7.7 0 1 0-1.400 0',
+    eye: 'M3.5 12S6.5 6.500 12 6.500 20.5 12 20.5 12 17.5 17.500 12 17.500 3.5 12 3.5 12zM12 9.700a2.300 2.300 0 1 1 0 4.600 2.300 2.300 0 0 1 0-4.600z',
+    trash: 'M5 7.500h14M9.5 7.500V5h5v2.500M7 7.500l.8 12h8.400l.8-12',
   };
   function svg(name) {
     const NS = 'http://www.w3.org/2000/svg';
@@ -200,7 +208,7 @@
     if (!key || locking) return;
     locking = true;
     if (everywhere) localStorage.setItem(LOCK_ALL, String(Date.now())); // other tabs see this and lock too
-    if (view.name === 'edit' && isDirty() && !(await view.flush())) {
+    if (view.flush && isDirty() && !(await view.flush())) {
       locking = false;
       toast("Not locked: your draft couldn't be stored. Save or discard it first.");
       return;
@@ -214,7 +222,7 @@
     $('q').value = '';
     if ($('ask').open) $('ask').close();
     $('ask').replaceChildren();
-    await Promise.race([Promise.all([...Object.values(spaces).map((s) => s.queue), writing]), sleep(10000)]);
+    await Promise.race([Promise.all([...Object.values(spaces).map((s) => sendLate(s)), ...Object.values(spaces).map((s) => s.queue), writing]), sleep(10000)]);
     await writing;
     location.reload(); // the key exists only in memory, so this forgets it
   }
@@ -245,7 +253,7 @@
         }
       },
       get data() { return s.conn || s.local; },
-      get items() { return s.data.items; },
+      get items() { return s.data.items.filter((i) => i.path !== C.NAMES_FILE); },
       store() {
         return inOrder(async () => {
           const { conn, connStore } = s;
@@ -319,17 +327,33 @@
         return item;
       },
       put(item) {
-        const items = s.items.filter((i) => i.path !== item.path);
+        const items = s.data.items.filter((i) => i.path !== item.path);
         items.push(item);
         s.data.items = items;
         return s.store();
       },
       drop(path) {
-        s.data.items = s.items.filter((i) => i.path !== path);
+        s.data.items = s.data.items.filter((i) => i.path !== path);
         delete s.data.usage[path];
         return s.store();
       },
-      find(path) { return s.items.find((i) => i.path === path); },
+      find(path) { return s.data.items.find((i) => i.path === path); },
+      // Keeps a small change here at once and uploads it a moment later. A "late" item still has to go up:
+      // it is stored with the rest, so closing the app or losing the connection doesn't lose it.
+      change(path, text) {
+        const sha = s.find(path)?.sha || null;
+        if (!s.conn) return s.put({ path, sha, text });
+        clearTimeout(s.timer);
+        s.timer = setTimeout(sendLate, 2500, s);
+        return s.put({ path, sha, text, late: true });
+      },
+      late() { return s.conn ? s.conn.items.filter((i) => i.late) : []; },
+      // Our own uploads give a file a new version. This finds the current one from the one a page was opened with.
+      moved: new Map(),
+      latest(path, sha) {
+        for (let next; s.find(path) && (next = s.moved.get(`${path} ${sha}`)); sha = next);
+        return sha;
+      },
       used(path) {
         const u = s.data.usage[path] || { count: 0 };
         s.data.usage[path] = { count: u.count + 1, last: Date.now() };
@@ -343,6 +367,7 @@
           if (note.extra.includes('sample: true')) return false;
           const there = s.find(i.path);
           if (!there) return true;
+          if (i.path === C.NAMES_FILE) return false; // the color names already on GitHub win
           const starter = window.STARTERS.find((x) => x.path === i.path);
           return note.body !== noteOf(there).body && !(starter && starter.note.body === note.body);
         });
@@ -357,6 +382,9 @@
     return parsed.get(item);
   }
 
+  // Only notes go to the archive.
+  const isOld = (item) => C.kindOf(item.path) === 'note' && C.isArchived(noteOf(item), today());
+
   const spaces = { personal: makeSpace('personal'), official: makeSpace('official') };
   let space = localStorage.getItem('prompts.space') === 'official' ? spaces.official : spaces.personal;
   let filter = 'all';
@@ -364,7 +392,7 @@
   let place = { name: 'home' }; // the dashboard, the list or the Playbook: where Back leads
   let view = place;
   let isDirty = () => false;
-  const isTop = () => view.name === 'list' || view.name === 'shelf';
+  const isTop = () => ['list', 'shelf', 'wall'].includes(view.name);
 
   async function mayLeave() {
     if (!isDirty()) return true;
@@ -388,17 +416,18 @@
 
   async function go(next, { force } = {}) {
     if (!force && !(await mayLeave())) return false;
-    if (view.name === 'edit') view.drop();
+    view.drop?.();
     isDirty = () => false;
     // Opening something from the dashboard shows its own kind in the list beside it.
     // So does a page made from a case, which belongs to another list.
     const itsKind = next.path ? C.kindOf(next.path) : C.BOOKS[next.kind] ? 'book' : next.kind;
-    if ((next.name === 'note' || next.name === 'edit') && (['home', 'settings', 'library', 'shelf'].includes(view.name) || (filter !== 'all' && filter !== itsKind))) {
+    if ((next.name === 'note' || next.name === 'edit') && (['home', 'settings', 'library', 'shelf', 'wall'].includes(view.name) || (filter !== 'all' && filter !== itsKind))) {
       filter = itsKind;
       tag = '';
       $('q').value = '';
     }
-    if (['home', 'list', 'shelf'].includes(next.name)) place = next;
+    if (next.name === 'wall') { filter = 'note'; tag = ''; $('q').value = ''; }
+    if (['home', 'list', 'shelf', 'wall'].includes(next.name)) place = next;
     view = next;
     document.body.dataset.view = next.name;
     const reading = next.name !== 'home';
@@ -478,23 +507,72 @@
         s.checked = conn.exposed ? 0 : Date.now();
         if (conn.exposed) throw new C.GitHubError('public', `${conn.owner}/${conn.repo} is now public, so anyone can read your notes. Saving is stopped. Make the repo private on GitHub, then press Refresh.`);
         conn.branch = info.default_branch;
+        const unsent = await sendNow(s);
         const items = await s.client().pull(conn.items);
         if (s.conn !== conn) { setStatus(s, s.conn ? 'Synced with GitHub' : ''); return; } // replaced meanwhile
         // Keep unchanged objects, so an open note isn't redrawn while you fill it in.
         const old = new Map(conn.items.map((i) => [i.path, i]));
         const same = items.length === old.size && items.every((i) => old.get(i.path)?.sha === i.sha);
+        const late = s.late();
         conn.items = items.map((i) => (old.get(i.path)?.sha === i.sha ? old.get(i.path) : i));
+        const lost = keepNew(s, late);
         conn.synced = Date.now();
         s.store();
-        setStatus(s, 'Synced with GitHub');
-        if (!quiet) toast('Up to date');
-        if (s === space && !same) { renderList(); refreshNote(); }
+        setStatus(s, ...(unsent && s.late().length ? ['Some changes are not on GitHub yet', true] : [SYNCED]));
+        if (lost) toast(`"${lost}" was changed on another device, so that version is shown now. Make your last change again.`);
+        else if (unsent && !quiet) toast(unsent.message);
+        else if (!quiet) toast('Up to date');
+        if (s === space && ready && !same) { renderList(); refreshNote(); }
       } catch (e) {
         setStatus(s, { network: 'Offline: showing saved copy', public: 'Repo is public' }[e.kind] || 'Sync failed', true);
         if (!quiet || e.kind === 'auth' || e.kind === 'public') toast(e.message);
       }
     });
     s.syncing = false;
+  }
+
+  // Uploads the small changes that are waiting. Runs inside the queue. Returns the first error, if any.
+  async function sendNow(s) {
+    for (const item of s.late()) {
+      if (s.find(item.path) !== item) continue; // changed again meanwhile; the next round has it
+      try {
+        const sent = await s.send(item.path, item.text, item.sha, `${item.sha ? 'Update' : 'Add'} ${noteOf(item).title}`);
+        s.moved.delete(`${item.path} ${sent.sha}`);
+        s.moved.set(`${item.path} ${item.sha}`, sent.sha);
+        const now = s.find(item.path);
+        if (now) s.put(now === item ? sent : { ...now, sha: sent.sha });
+      } catch (e) { return e; }
+    }
+    return null;
+  }
+
+  async function sendLate(s) {
+    clearTimeout(s.timer);
+    if (!s.late().length) return;
+    const error = await s.enqueue(() => sendNow(s));
+    if (!s.conn) return;
+    if (!error) { s.conn.synced = Date.now(); setStatus(s, SYNCED); return; }
+    if (error.kind === 'conflict' || error.kind === 'missing') { await sync(s, true); return; } // takes in the other device's version
+    setStatus(s, error.kind === 'network' ? 'Offline: changes are waiting' : 'Some changes are not on GitHub yet', true);
+    if (error.kind !== 'network') toast(error.message);
+  }
+
+  // After a download: new notes still waiting stay, under another name if theirs was taken.
+  // Returns the title of a changed note that was replaced by a newer version, if any.
+  function keepNew(s, late) {
+    let lost = '';
+    for (const item of late) {
+      const there = s.find(item.path);
+      if (there && (there === item || there.text === item.text)) continue;
+      if (item.sha || item.path === C.NAMES_FILE) {
+        if (!item.sha && !there) s.conn.items.push(item);
+        else lost = lost || noteOf(item).title;
+        continue;
+      }
+      s.conn.items.push(there ? { ...item, path: C.newPath(C.homeOf(item.path), noteOf(item).title, s.items.map((i) => i.path)) } : item);
+      if (there) s.timer = setTimeout(sendLate, 1000, s);
+    }
+    return lost;
   }
 
   // Returns the saved item, or null if it wasn't saved (the editor then stays open).
@@ -505,6 +583,7 @@
     }
     try {
       return await s.enqueue(async () => {
+        baseSha = s.latest(path, baseSha);
         const item = await s.send(path, text, baseSha, message);
         s.conn.synced = Date.now();
         s.put(item);
@@ -618,9 +697,10 @@
     const nav = $('nav');
     if (!nav) return;
     const now = view.name === 'home' ? 'home' : view.name === 'settings' ? '' : view.name === 'library' ? 'recipe' : view.name === 'shelf' ? 'book' : filter;
-    const counts = { all: space.items.length };
-    for (const i of space.items) counts[C.kindOf(i.path)] = (counts[C.kindOf(i.path)] || 0) + 1;
-    const open = (id) => () => (id === 'home' ? go({ name: 'home' }) : id === 'book' ? go({ name: 'shelf' }) : browse(id));
+    const shown = space.items.filter((i) => !isOld(i));
+    const counts = { all: shown.length };
+    for (const i of shown) counts[C.kindOf(i.path)] = (counts[C.kindOf(i.path)] || 0) + 1;
+    const open = (id) => () => (id === 'home' ? go({ name: 'home' }) : id === 'book' ? go({ name: 'shelf' }) : id === 'note' ? openNotes() : browse(id));
     const link = (where) => ([id, label]) => button(
       [svg(id), h('span', { class: 'label' }, label), id !== 'home' && h('span', { class: 'count' }, String(counts[id] || 0))].filter(Boolean),
       open(id), '', { 'aria-current': now === id ? 'page' : null, 'data-k': `${where}-${id}` });
@@ -634,13 +714,15 @@
   async function create() {
     const option = (kind, title, text) => [[svg(kind), h('span', {}, h('strong', {}, title), h('small', {}, text))], kind, 'option'];
     const kind = await ask('What would you like to add?', h('span', { class: 'sr' }, 'Choose one'), [
-      option('note', 'Note', 'Something I want to remember'),
+      option('sticky', 'Quick sticky', 'A short note. Just type, no title needed'),
+      option('note', 'Note', 'Something longer I want to remember'),
       option('case', 'Case', 'A problem I am working on'),
       option('recipe', 'Recipe', 'A prompt I use again, with blanks to fill in'),
       option('book', 'Playbook page', 'Something I know: a command, runbook, decision or lesson'),
       option('all', 'Expert template', 'A ready prompt where the AI acts as a specialist'),
       ['Cancel', null]]);
     if (kind === 'book') createPage();
+    else if (kind === 'sticky') quickSticky();
     else if (kind) go(kind === 'all' ? { name: 'library' } : { name: 'edit', kind });
   }
 
@@ -679,7 +761,8 @@
   function icon(path, note) {
     const kind = C.kindOf(path);
     const solved = kind === 'case' && note.status === 'solved';
-    return h('span', { class: `kind k-${solved ? 'solved' : kind} b-${C.bookOf(path)}` }, svg(solved ? 'solved' : kind));
+    const color = kind === 'note' && colorOf(note);
+    return h('span', { class: `kind k-${solved ? 'solved' : kind} b-${C.bookOf(path)}${color ? ` c-${color}` : ''}` }, svg(solved ? 'solved' : kind));
   }
 
   function entry({ path, note }, extra, query = $('q').value) {
@@ -689,7 +772,7 @@
       icon(path, note),
       h('span', { class: 'words' }, h('strong', {}, note.title),
         h('span', { class: 'preview' }, C.preview(note, query)),
-        h('span', { class: 'chips' }, h('span', { class: named ? `kindname k-${C.kindOf(path)}` : 'sr' }, kind), note.date && h('span', { class: 'chip' }, niceDate(note.date)), note.tags.map((t) => h('span', { class: 'chip' }, t)))),
+        h('span', { class: 'chips' }, h('span', { class: named ? `kindname k-${C.kindOf(path)}` : 'sr' }, kind), C.kindOf(path) === 'note' && C.isArchived(note, today()) && h('span', { class: 'chip' }, 'Archived'), note.date && h('span', { class: 'chip' }, niceDate(note.date)), note.tags.map((t) => h('span', { class: 'chip' }, t)))),
       note.favorite && h('span', { class: 'star', role: 'img', 'aria-label': 'Favorite' }, '\u2605'),
     ].filter(Boolean), () => go({ name: 'note', path }), 'entry', extra);
   }
@@ -721,8 +804,9 @@
   function results() {
     const entries = space.items
       .filter((i) => filter === 'all' || C.kindOf(i.path) === filter)
+      .filter((i) => (tag === 'is:archived' ? isOld(i) : $('q').value.trim() || !isOld(i))) // a search finds archived notes too
       .map((item) => ({ path: item.path, note: noteOf(item) }))
-      .filter((e) => !tag || (tag.startsWith('in:') ? C.bookOf(e.path) === tag.slice(3) : tag.startsWith('is:') ? (e.note.status === 'solved') === (tag === 'is:solved') : e.note.tags.includes(tag)));
+      .filter((e) => !tag || (tag.startsWith('in:') ? C.bookOf(e.path) === tag.slice(3) : tag === 'is:archived' ? true : tag.startsWith('is:') ? (e.note.status === 'solved') === (tag === 'is:solved') : e.note.tags.includes(tag)));
     return C.search(entries, $('q').value, space.data.usage);
   }
 
@@ -751,17 +835,19 @@
     const focused = document.activeElement?.dataset.k;
     renderNav();
     // Quick filters: the most used tags of this kind, and open or solved for cases.
-    const mine = space.items.filter((i) => filter === 'all' || C.kindOf(i.path) === filter).map(noteOf);
+    const inKind = space.items.filter((i) => filter === 'all' || C.kindOf(i.path) === filter);
+    const hasOld = filter === 'note' && inKind.some(isOld);
+    const mine = inKind.filter((i) => !isOld(i)).map(noteOf);
     const often = new Map();
     mine.forEach((n) => new Set(n.tags).forEach((t) => often.set(t, (often.get(t) || 0) + 1)));
     const tags = [...often].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).slice(0, 5).map(([t]) => t);
     if (tag && !/^i[sn]:/.test(tag) && !tags.includes(tag)) tags.unshift(tag);
     const pills = [['', 'All'], ...(filter === 'case' ? [['is:open', 'Open'], ['is:solved', 'Solved']] : []),
-      ...(filter === 'book' ? window.PLAYBOOK.filter((b) => pagesOf(b.id).length).map((b) => [`in:${b.id}`, b.title]) : []), ...tags.map((t) => [t, t])];
-    $('listname').replaceChildren(h('h2', {}, KINDS[filter] || 'Everything'),
+      ...(filter === 'book' ? window.PLAYBOOK.filter((b) => pagesOf(b.id).length).map((b) => [`in:${b.id}`, b.title]) : []), ...tags.map((t) => [t, t]), ...(hasOld ? [['is:archived', 'Archive']] : [])];
+    $('listname').replaceChildren(h('h2', {}, KINDS[filter] || 'Everything'), filter === 'note' ? viewSwitch('list') : '',
       filter === 'all' ? round('plus', 'New', create) : filter === 'book' ? round('plus', 'New page', createPage) : round('plus', `New ${filter}`, () => go({ name: 'edit', kind: filter })));
     $('q').placeholder = filter === 'all' ? 'Search everything' : `Search ${KINDS[filter].toLowerCase()}`;
-    $('filters').hidden = pills.length < 3;
+    $('filters').hidden = pills.length < 3 && !hasOld;
     const across = $('filters').scrollLeft;
     $('filters').replaceChildren(...pills.map(([id, label]) =>
       button(label, () => { tag = id; renderList(); }, '', { 'aria-pressed': String(tag === id), 'data-k': `pill-${id}` })));
@@ -800,8 +886,18 @@
   }
 
   const ITEM = /^(\s*)(?:[-*+]|(\d+)[.)])\s+(.*)$/;
-  function rich(text) {
+  // With onTick, task boxes can be pressed; it gets the number of the box, counted from the top.
+  function rich(text, onTick, id) {
     const out = h('div', { class: 'note rich' });
+    let boxes = 0;
+    const task = (words) => {
+      const m = onTick && words.match(/^\[([ xX])\]\s+(.*)$/);
+      if (!m) return null;
+      const n = boxes++;
+      const box = h('input', { type: 'checkbox', onchange: () => onTick(n), 'data-k': `tick-${n}-${id}` });
+      box.checked = m[1] !== ' ';
+      return h('label', { class: 'tick' }, box, h('span', {}, inline(m[2])));
+    };
     const lines = text.split('\n');
     const isPlain = (l) => l.trim() && !/^\s*(```|#{1,6}\s|>|\|)/.test(l) && !ITEM.test(l) && !/^\s*([-*_])\1{2,}\s*$/.test(l);
     const take = (test) => { const got = []; while (lines.length && test(lines[0])) got.push(lines.shift()); return got; };
@@ -821,8 +917,11 @@
         const numbered = !!line.match(ITEM)[2];
         const items = take((l) => ITEM.test(l) && !!l.match(ITEM)[2] === numbered).map((l) => l.match(ITEM));
         out.append(h(numbered ? 'ol' : 'ul', {}, items.map(([, indent, number, words]) =>
-          h('li', { class: indent.length > 1 ? 'deep' : '', value: number },
-            inline(words.replace(/^\[ \]\s/, '\u2610 ').replace(/^\[[xX]\]\s/, '\u2611 '))))));
+{
+          const box = task(words);
+          return h('li', { class: `${indent.length > 1 ? 'deep' : ''}${box ? ' task' : ''}`, value: number },
+            box || inline(words.replace(/^\[ \]\s/, '\u2610 ').replace(/^\[[xX]\]\s/, '\u2611 ')));
+        })));
       } else out.append(h('p', {}, inline((take(isPlain).join('\n') || lines.shift()))));
     }
     return out;
@@ -830,10 +929,10 @@
 
   // ---------- Main pages ----------
 
-  const back = () => button([svg('back'), { list: 'Back to list', shelf: 'Playbook' }[place.name] || 'Home'], () => go(place), 'back');
+  const back = () => button([svg('back'), { list: 'Back to list', shelf: 'Playbook', wall: 'Notes' }[place.name] || 'Home'], () => go(place), 'back');
 
   function renderMain() {
-    const page = { home: homePage, library: libraryPage, shelf: shelfPage, list: listPage, note: notePage, edit: editPage, settings: settingsPage }[view.name]();
+    const page = { home: homePage, library: libraryPage, shelf: shelfPage, wall: wallPage, list: listPage, note: notePage, edit: editPage, settings: settingsPage }[view.name]();
     $('main').replaceChildren(page);
   }
 
@@ -845,12 +944,13 @@
 
   // The dashboard answers, in order: find it, pick up where I left off, start something.
   function dashboard() {
-    const all = C.search(space.items.map((item) => ({ path: item.path, note: noteOf(item) })), '', space.data.usage);
+    const all = C.search(space.items.filter((i) => !isOld(i)).map((item) => ({ path: item.path, note: noteOf(item) })), '', space.data.usage);
+    const pinned = all.filter((e) => C.kindOf(e.path) === 'note' && e.note.pinned).sort(byNewest);
     const of = (kind) => all.filter((e) => C.kindOf(e.path) === kind);
     const openCases = of('case').filter((e) => e.note.status !== 'solved');
     const card = (kind, text) => button([
       h('span', { class: 'cardtext' }, h('strong', {}, KINDS[kind]), h('small', {}, text)),
-      h('span', { class: 'go' }, svg('open'))], () => browse(kind), `card k-${kind}`);
+      h('span', { class: 'go' }, svg('open'))], () => (kind === 'note' ? openNotes() : browse(kind)), `card k-${kind}`);
     const panel = (title, more, ...kids) => h('section', { class: 'panel' },
       h('div', { class: 'panelhead' }, h('h2', {}, title), more), ...kids);
 
@@ -859,6 +959,9 @@
         card('recipe', `${of('recipe').length} ready to use`),
         card('case', `${openCases.length} open`),
         card('note', `${of('note').length} saved`)),
+      pinned.length > 0 && h('section', { class: 'panel full' },
+        h('div', { class: 'panelhead' }, h('h2', {}, 'Pinned'), button(pinned.length > 3 ? `See all ${pinned.length}` : 'All notes', openNotes)),
+        h('div', { class: 'wall' }, pinned.slice(0, 3).map(sticky))),
       h('section', { class: 'panel full' },
         h('div', { class: 'panelhead' }, h('h2', {}, 'Playbook'), button('See all', () => go({ name: 'shelf' }))),
         h('div', { class: 'desk' }, shelf('', (id) => go({ name: 'shelf', book: id })), aboutCorner())),
@@ -891,7 +994,7 @@
   function floats() {
     const el = h('div', { class: 'floats' });
     const draw = () => {
-      const pool = space.items.filter((i) => C.kindOf(i.path) === 'note' || BOOK[C.bookOf(i.path)]?.recall);
+      const pool = space.items.filter((i) => (C.kindOf(i.path) === 'note' && !isOld(i) && !noteOf(i).pinned) || BOOK[C.bookOf(i.path)]?.recall);
       if (!pool.length) { el.replaceChildren(); return; }
       if (localStorage.getItem(FLOAT) === 'off') {
         el.replaceChildren(button('Show reminders', () => { localStorage.removeItem(FLOAT); draw(); }, 'quiet'));
@@ -1052,6 +1155,293 @@
           h('details', { open: !pages.length && b.id !== 'about' }, h('summary', {}, 'See an example'), rich(b.example)))));
   }
 
+  // ---------- Stickies: notes as cards on a wall ----------
+
+  const COLOR = { yellow: 'Yellow', pink: 'Pink', blue: 'Blue', green: 'Green', purple: 'Purple', orange: 'Orange' };
+  const WALL = 'prompts.notes'; // 'list' when this device shows notes as a list
+  const HIDE = 'prompts.hide';
+  const GROUP = 'prompts.group';
+  const QUIET_DAYS = 60;
+  const openNotes = () => (localStorage.getItem(WALL) === 'list' ? browse('note') : go({ name: 'wall' }));
+  function showNotesAs(how) {
+    localStorage.setItem(WALL, how);
+    openNotes();
+  }
+  const applyHide = () => document.body.classList.toggle('veiled', localStorage.getItem(HIDE) === 'on');
+  applyHide();
+
+  const colorOf = (note) => (C.COLORS.includes(note.color) ? note.color : '');
+  const colorNames = () => C.readNames(C.parseNote(space.find(C.NAMES_FILE)?.text || '').body);
+  const colorName = (id, names) => names[id] || COLOR[id] || 'Plain';
+
+  // Redraws what is on screen after a card changed, keeping the keyboard where it was.
+  function redraw() {
+    const at = document.activeElement?.dataset?.k;
+    const scroll = $('main').scrollTop;
+    renderList();
+    if (view.repaint) view.repaint(); else renderMain();
+    $('main').scrollTop = scroll;
+    if (at) [...document.querySelectorAll('[data-k]')].find((b) => b.dataset.k === at)?.focus({ preventScroll: true });
+  }
+
+  // Changes a note where it stands. Small changes made close together become one upload.
+  function tweak(s, path, fields) {
+    const item = s.find(path);
+    if (!item) return;
+    const note = noteOf(item);
+    s.change(path, C.writeNote({ ...note, ...(typeof fields === 'function' ? fields(note) : fields) }));
+  }
+  const tick = (path, n) => tweak(space, path, (note) => ({ body: C.toggleTask(note.body, n), updated: today() }));
+  function archive(s, path) {
+    tweak(s, path, { archived: today() });
+    redraw();
+    toast('Moved to the Archive');
+  }
+  function restore(s, path) {
+    tweak(s, path, { archived: '', until: '', updated: today() });
+    redraw();
+    toast('Back with the other notes');
+  }
+
+  function dots(now, pick, where) {
+    const names = colorNames();
+    const el = h('div', { class: 'dots', role: 'group', 'aria-label': 'Color' });
+    const draw = () => el.replaceChildren(...['', ...C.COLORS].map((id) => button('', () => {
+      now = id;
+      draw();
+      el.querySelector('[aria-pressed="true"]').focus();
+      pick(id);
+    }, `dot c-${id || 'plain'}`, { 'aria-pressed': String(now === id), 'aria-label': colorName(id, names), title: colorName(id, names), 'data-k': `dot-${where}-${id}` })));
+    draw();
+    return el;
+  }
+
+  // Gives a day, or '' to keep the note until it is archived by hand.
+  function untilPicker(now, pick) {
+    const d = new Date();
+    const day = (n) => dayText(new Date(d.getFullYear(), d.getMonth(), d.getDate() + n));
+    const ready = [['', 'Keep showing it'], [day(0), 'Only today'], [day(1), 'Until tomorrow'], [day(7), 'For a week']];
+    const known = ready.some(([v]) => v === now);
+    const date = h('input', { type: 'date', min: day(0), value: known ? '' : now, 'aria-label': 'Show until this day', hidden: known });
+    const select = h('select', { 'aria-label': 'How long to show it' }, [...ready, ['pick', 'Until a date...']].map(([value, label]) => h('option', { value }, label)));
+    select.value = known ? now : 'pick';
+    select.addEventListener('change', () => {
+      date.hidden = select.value !== 'pick';
+      if (date.hidden) pick(select.value); else date.focus();
+    });
+    date.addEventListener('change', () => {
+      if (!date.value) return;
+      if (date.value < today()) { toast('That day has passed. Pick today or later.'); return; }
+      pick(date.value);
+    });
+    return h('div', { class: 'until' }, select, date);
+  }
+
+  // Everything else a sticky can do, so the card itself stays simple.
+  async function stickyOptions(path) {
+    const s = space;
+    const here = view;
+    const item = s.find(path);
+    if (!item) return;
+    const note = noteOf(item);
+    const set = (fields) => { tweak(s, path, fields); redraw(); };
+    const pin = h('input', { type: 'checkbox', onchange: (e) => set({ pinned: e.target.checked }) });
+    pin.checked = note.pinned;
+    const option = (kind, label, value) => [[svg(kind), h('span', {}, label)], value, 'option'];
+    const next = await ask(note.title, h('div', { class: 'stack options' },
+      dots(colorOf(note), (color) => set({ color }), 'options'),
+      h('label', { class: 'check' }, pin, h('span', {}, 'Pin to the top, and show it on Home')),
+      untilPicker(note.until, (until) => set({ until })),
+      h('p', { class: 'soft' }, 'Or turn it into something bigger:')), [
+      option('note', 'Full note', 'edit'), option('case', 'Case', 'case'), option('book', 'Lesson', 'lesson'), option('recipe', 'Recipe', 'recipe'), ['Done', null]]);
+    if (!next || view !== here || !s.find(path)) return;
+    if (next === 'edit') { go({ name: 'edit', path }); return; }
+    const { title, tags, aliases, body } = noteOf(s.find(path));
+    go({ name: 'edit', kind: next, instead: path, from: { title, tags, aliases, extra: [], status: '',
+      body: next === 'lesson' ? C.intoOutline(BOOK.lesson.outline, body) : body } });
+  }
+
+  const monthsAgo = (days) => (days < 60 ? '' : `Not touched for ${Math.floor(days / 30)} months`);
+  const tool = (name, label, onclick, k, extra) => button([svg(name)], onclick, 'mini', { 'aria-label': label, title: label, 'data-k': k, ...extra });
+
+  function sticky({ path, note }) {
+    const s = space;
+    const old = C.isArchived(note, today());
+    const color = colorOf(note);
+    const { title, body, more } = C.cardText(note);
+    const quiet = Math.floor((Date.now() - new Date(note.updated || note.created || Date.now())) / 86400000);
+    const faded = !old && !note.pinned && quiet >= QUIET_DAYS;
+    const open = () => go({ name: 'note', path });
+    const info = [old && 'Archived', !old && note.until && (note.until === today() ? 'Last day today' : `Until ${niceDate(note.until)}`), faded && monthsAgo(quiet)].filter(Boolean);
+    const card = h('article', { class: `sticky c-${color || 'plain'}${faded ? ' faded' : ''}`, onclick: (e) => {
+      if (e.target.closest('button, a, input, label') || String(getSelection())) return;
+      // With text hidden on a touch screen, the first tap only shows this card.
+      if (document.body.classList.contains('veiled') && matchMedia('(hover: none)').matches && !card.classList.contains('peek')) card.classList.add('peek');
+      else open();
+    } },
+    h('div', { class: 'paper' },
+      button(title || h('span', { class: 'sr' }, `Open ${note.title}`), open, title ? 'heading' : 'heading bare', { 'data-k': `open-${path}` }),
+      body && rich(body, (n) => tick(path, n), path), more && h('span', { class: 'soft small' }, 'More inside')),
+    info.length > 0 && h('small', { class: 'info' }, info.join('. ')),
+    note.tags.length > 0 && h('div', { class: 'chips' }, note.tags.slice(0, 4).map((t) => h('span', { class: 'chip' }, t))),
+    h('div', { class: 'minis' }, old
+      ? [tool('restore', 'Bring back', () => restore(s, path), `back-${path}`), tool('trash', 'Delete for good', () => removeNote(s.find(path), note), `del-${path}`)]
+      : [tool('copy', 'Copy', async () => { if (await copy(noteOf(s.find(path)).body, 'Copied')) s.used(path); }, `copy-${path}`),
+        tool('pin', note.pinned ? 'Unpin' : 'Pin to the top', () => { tweak(s, path, { pinned: !note.pinned }); redraw(); }, `pin-${path}`, { 'aria-pressed': String(note.pinned) }),
+        tool('archive', 'Archive', () => archive(s, path), `arch-${path}`),
+        tool('more', 'More', () => stickyOptions(path), `more-${path}`)]));
+    return card;
+  }
+
+  // Newest first and pinned on top. Ticking a box never makes a card jump.
+  const byNewest = (a, b) => b.note.pinned - a.note.pinned || b.note.created.localeCompare(a.note.created) || a.note.title.localeCompare(b.note.title);
+
+  async function nameColors() {
+    const s = space;
+    const names = colorNames();
+    const hint = { yellow: 'Idea', pink: 'Urgent', blue: 'Waiting for someone' };
+    const inputs = C.COLORS.map((id) => [id, h('input', { value: names[id] || '', maxlength: 30, placeholder: hint[id] ? `For example: ${hint[id]}` : '', 'aria-label': COLOR[id] })]);
+    const ok = await ask('What do my colors mean?', h('div', { class: 'stack names' }, inputs.map(([id, input]) =>
+      h('div', {}, h('span', { class: `dot c-${id}` }), input))), [['Cancel', null], ['Save', true, 'primary']]);
+    if (!ok) return;
+    const next = C.writeNames(Object.fromEntries(inputs.map(([id, input]) => [id, input.value.trim()])));
+    if (next === C.writeNames(names)) return;
+    s.change(C.NAMES_FILE, C.writeNote({ title: 'Sticky colors', body: next }));
+    redraw();
+  }
+
+  // The blank sticky: type, press Add. The first line becomes the title.
+  function composer(s, here, added) {
+    let color = 'yellow';
+    let until = '';
+    let timer;
+    let drafted = false;
+    const text = h('textarea', { rows: 3, placeholder: 'Quick sticky. Just type...', 'aria-label': 'Quick sticky' });
+    const until0 = () => { const fresh = untilPicker('', (v) => { until = v; }); picker.replaceWith(fresh); picker = fresh; };
+    let picker = untilPicker('', (v) => { until = v; });
+    const add = async () => {
+      const body = text.value.trim();
+      if (!body) { text.focus(); return; }
+      const found = C.findSecrets(body);
+      if (found.length && !(await ask('This may contain a secret', `It looks like it includes ${found.join(' and ')}. Anything saved to GitHub stays in its history, even if you delete it later.`,
+        [['Back to editing', null, 'primary'], ['Save anyway', true]]))) return;
+      if (text.value.trim() !== body || view !== here) return;
+      const title = C.titleFrom(body);
+      const ok = await s.change(C.newPath('note', title, s.items.map((i) => i.path)), C.writeNote({ title, body, color, until, created: stamp(), updated: today() }));
+      if (!ok && !s.conn) return; // the browser's storage is full: the text stays here
+      text.value = '';
+      until = '';
+      until0();
+      here.drop();
+      added();
+      text.focus();
+    };
+    // Typed text survives locking: it comes back as the draft of a new note.
+    here.flush = () => {
+      clearTimeout(timer);
+      drafted = true;
+      s.draft = { kind: 'note', fields: ['', '', '', text.value], look: { color, until } };
+      return s.storeDraft();
+    };
+    here.drop = () => {
+      clearTimeout(timer);
+      if (!drafted) return;
+      drafted = false;
+      s.draft = null;
+      s.storeDraft();
+    };
+    here.save = add;
+    isDirty = () => !!text.value.trim();
+    text.addEventListener('input', () => {
+      clearTimeout(timer);
+      timer = setTimeout(() => (text.value.trim() ? here.flush() : here.drop()), 800);
+    });
+    const el = h('form', { class: `sticky compose c-${color}`, novalidate: true, onsubmit: (e) => { e.preventDefault(); add(); } }, text,
+      dots(color, (c) => { el.classList.replace(`c-${color || 'plain'}`, `c-${c || 'plain'}`); color = c; }, 'new'),
+      h('div', { class: 'row' }, picker, h('button', { class: 'primary', title: 'Shortcut: Ctrl+Enter' }, 'Add')));
+    return { el, text };
+  }
+
+  async function quickSticky() {
+    if (view.name !== 'wall' && !(await go({ name: 'wall' }))) return;
+    view.write();
+  }
+
+  const viewSwitch = (now) => h('div', { class: 'switch', role: 'group', 'aria-label': 'Show notes as' }, [['sticky', 'Sticky'], ['list', 'List']].map(([id, label]) =>
+    button(label, () => id !== now && showNotesAs(id), '', { 'aria-pressed': String(id === now) })));
+
+  function wallPage() {
+    const s = space;
+    const here = view; // keeps the search, color and page for when you come back from a note
+    const pills = h('div', { class: 'row pills', role: 'group', 'aria-label': 'Narrow the stickies' });
+    const wall = h('div', { class: 'stack' });
+    const q = h('input', { type: 'search', placeholder: 'Search notes', 'aria-label': 'Search notes', value: here.q || '', autocomplete: 'off', spellcheck: 'false' });
+    const blank = composer(s, here, () => { here.at = 0; here.color = ''; redraw(); });
+    const flip = (name) => () => { localStorage.setItem(name, localStorage.getItem(name) === 'on' ? 'off' : 'on'); applyHide(); paint(); };
+    const on = (name) => String(localStorage.getItem(name) === 'on');
+    const extras = h('div', { class: 'row' });
+
+    const paint = () => {
+      const notes = s.items.filter((i) => C.kindOf(i.path) === 'note').map((i) => ({ path: i.path, note: noteOf(i) }));
+      const [live, old] = [notes.filter((e) => !C.isArchived(e.note, today())), notes.filter((e) => C.isArchived(e.note, today()))];
+      if (!old.length) here.old = false;
+      const pool = here.old ? old : live;
+      const names = colorNames();
+      const count = (id) => pool.filter((e) => colorOf(e.note) === id).length;
+      if (here.color && !count(here.color)) here.color = '';
+      const pill = (label, pressed, pick, k) => button(label, () => { pick(); here.at = 0; paint(); }, '', { 'aria-pressed': String(pressed), 'data-k': `wall-${k}` });
+      const focused = document.activeElement?.dataset?.k;
+      pills.replaceChildren(...[
+        pill(`All ${live.length}`, !here.old && !here.color, () => { here.old = false; here.color = ''; }, 'all'),
+        ...C.COLORS.filter(count).map((id) => pill([h('span', { class: `dot c-${id}` }), `${colorName(id, names)} ${count(id)}`], here.color === id, () => { here.color = here.color === id ? '' : id; }, id)),
+        old.length > 0 && pill([svg('archive'), `Archive ${old.length}`], here.old, () => { here.old = !here.old; here.color = ''; }, 'old'),
+        button('Name colors', nameColors, 'quiet', { 'data-k': 'wall-names' })].filter(Boolean));
+      extras.replaceChildren(
+        button('Group by tag', flip(GROUP), '', { 'aria-pressed': on(GROUP), 'data-k': 'wall-group' }),
+        button([svg('eye'), 'Hide text'], flip(HIDE), '', { 'aria-pressed': on(HIDE), title: 'Blurs the cards. Point at one to read it.', 'data-k': 'wall-hide' }));
+      if (focused) [...page.querySelectorAll('[data-k]')].find((b) => b.dataset.k === focused)?.focus({ preventScroll: true });
+
+      const words = q.value.trim();
+      const inColor = (list) => list.filter((e) => !here.color || colorOf(e.note) === here.color);
+      const group = !words && on(GROUP) === 'true';
+      const first = (e) => e.note.tags[0] || '';
+      const rows = words ? C.search(inColor(pool), words, {}) : inColor(pool).sort(here.old
+        ? (a, b) => (b.note.archived || b.note.until).localeCompare(a.note.archived || a.note.until)
+        : (a, b) => (group && (!first(a) - !first(b) || first(a).localeCompare(first(b)))) || byNewest(a, b));
+      const at = here.at = Math.min(here.at || 0, pagesIn(rows.length) - 1);
+      const shown = rows.slice(at * PAGE, (at + 1) * PAGE);
+      const sections = group ? [...new Set(shown.map(first))].map((t) => [t || 'No tag', shown.filter((e) => first(e) === t)]) : [['', shown]];
+      const older = words && !here.old ? C.search(old, words, {}).length : 0;
+      blank.el.hidden = !!here.old || !!words;
+      wall.replaceChildren(...[
+        here.old && h('p', { class: 'soft' }, 'Nothing here is deleted. Search still finds these, and I can bring any of them back.'),
+        ...sections.map(([name, list]) => h('section', { class: 'stack' }, name && h('h2', {}, name), h('div', { class: 'wall' }, list.map(sticky)))),
+        !rows.length && h('p', { class: 'soft' }, words ? 'Nothing matches here.' : here.old ? '' : 'No stickies yet. Type the first one above.'),
+        older > 0 && h('div', { class: 'row' }, button(`${older} more in the Archive`, () => { here.old = true; here.color = ''; paint(); })),
+        pager(rows.length, at, (to) => { here.at = to; paint(); $('main').scrollTop = 0; })].filter(Boolean));
+    };
+    q.addEventListener('input', () => { here.q = q.value; here.at = 0; paint(); });
+    q.addEventListener('keydown', (e) => {
+      if (e.key !== 'Escape' || !q.value) return;
+      e.preventDefault();
+      e.stopPropagation();
+      q.value = here.q = '';
+      paint();
+    });
+    const page = h('div', { class: 'stack wide' },
+      h('div', { class: 'wallhead' }, h('h1', {}, 'Notes'), viewSwitch('sticky'), h('label', { class: 'searchpill' }, svg('search'), q), extras),
+      pills, blank.el, wall);
+    here.repaint = paint;
+    here.find = () => { q.focus(); q.select(); };
+    here.write = () => {
+      if (here.old || q.value) { here.old = false; q.value = here.q = ''; paint(); }
+      $('main').scrollTop = 0;
+      blank.text.focus();
+    };
+    paint();
+    return page;
+  }
+
   // ---------- Expert templates ----------
 
   function libraryPage() {
@@ -1124,7 +1514,9 @@
     const isRecipe = kind === 'recipe';
     const book = BOOK[C.bookOf(item.path)];
     const isAbout = book?.id === 'about';
-    const body = isRecipe ? h('pre', { class: 'note' }) : rich(isCase ? C.latestHandoff(note.body) : withoutTitle(note));
+    const body = isRecipe ? h('pre', { class: 'note' }) : rich(isCase ? C.latestHandoff(note.body) : withoutTitle(note),
+      kind === 'note' && ((n) => { tick(item.path, n); redraw(); }), item.path);
+    const old = isOld(item);
     const values = view.values ||= Object.create(null); // kept when the page is redrawn
     const blanks = isRecipe ? C.findBlanks(note.body) : [];
 
@@ -1180,6 +1572,7 @@
           isCase && h('span', { class: 'soft' }, note.status === 'solved' ? 'Solved case' : 'Open case'),
           book && h('span', { class: 'soft' }, book.title),
           book?.dated && note.date && h('span', { class: 'soft' }, `${book.dated}: ${niceDate(note.date)}`),
+          kind === 'note' && (old || note.until) && h('span', { class: 'soft' }, old ? 'Archived' : `Shown until ${niceDate(note.until)}`),
           note.updated && h('span', { class: 'soft' }, `Updated ${niceDate(note.updated)}`),
           note.tags.map((t) => button(t, () => browse('all', { only: t }), 'tag'))))),
       h('div', { class: 'row tools' },
@@ -1193,6 +1586,8 @@
           : button('Mark solved', () => change({ status: 'solved', updated: today() }, `Solve ${note.title}`))),
         button('Edit', edit, '', { title: 'Shortcut: E' }),
         button(note.favorite ? 'Remove favorite' : 'Favorite', favorite, '', { title: 'Shortcut: F' }),
+        kind === 'note' && !old && button('Sticky', () => stickyOptions(item.path), '', { title: 'Color, pin, how long to show it', 'data-k': 'sticky' }),
+        kind === 'note' && (old ? button('Bring back', () => restore(space, item.path)) : button('Archive', () => archive(space, item.path), '', { title: 'Puts it away without deleting it' })),
         isRecipe && button('Save as new', () => go({ name: 'edit', kind: 'recipe', origin: { name: 'note', path: item.path, values },
           from: { title: `${note.title} (my version)`, tags: note.tags.filter((t) => t !== 'template'), aliases: note.aliases, body: C.fillBlanks(note.body, values), extra: [], status: '' } }),
         '', { title: 'Makes a new recipe with the blanks you filled in. The original stays as it is.' }),
@@ -1235,9 +1630,14 @@
     if (!ok) return;
     const here = view;
     try {
-      if (s.conn) await s.enqueue(() => s.client().remove(item.path, item.sha, `Delete ${note.title}`));
-      s.drop(item.path);
-      if (view === here) go(place, { force: true });
+      if (s.conn) {
+        await s.enqueue(async () => {
+          const sha = s.latest(item.path, item.sha);
+          if (sha) await s.client().remove(item.path, sha, `Delete ${note.title}`); // else it never reached GitHub
+          s.drop(item.path);
+        });
+      } else s.drop(item.path);
+      if (view === here) { if (here.repaint) redraw(); else go(place, { force: true }); }
       else if (s === space) renderList();
       toast('Deleted');
     } catch (e) {
@@ -1249,8 +1649,9 @@
   function editPage() {
     const s = space;
     const item = view.path && s.find(view.path);
-    const note = item ? noteOf(item) : view.from || { title: '', tags: [], aliases: [], body: '', extra: [], status: '' };
+    const note = item ? noteOf(item) : view.from || { title: '', tags: [], aliases: [], body: '', extra: [], status: '', ...view.draft?.look };
     const draft = view.draft;
+    const instead = view.instead || draft?.instead; // the sticky this grew out of
     const kind = item ? C.homeOf(item.path) : view.kind; // a kind, or the id of a book
     const book = BOOK[kind];
     const base = draft && draft.path ? { path: draft.path, sha: draft.sha } : item; // the version being edited
@@ -1276,7 +1677,7 @@
     const here = view;
     here.flush = () => {
       clearTimeout(timer);
-      s.draft = { path: base?.path, sha: base?.sha, kind, handoff, fields: inputs.map((i) => i.value) };
+      s.draft = { path: base?.path, sha: base?.sha, kind, handoff, instead, look: draft?.look, fields: inputs.map((i) => i.value) };
       return s.storeDraft();
     };
     here.drop = () => {
@@ -1323,7 +1724,7 @@
         status: isCase ? note.status || 'open' : note.status,
         extra: (note.extra || []).filter((l) => l !== 'sample: true'),
         date: date ? date.value || today() : note.date,
-        created: note.created || today(),
+        created: note.created || (isNote ? stamp() : today()),
         updated: today(),
       });
       submit.disabled = true;
@@ -1335,14 +1736,16 @@
       if (saved) {
         if (view === here) await go({ name: 'note', path: saved.path }, { force: true });
         else if (s === space) renderList();
-        toast(s.conn ? 'Saved to GitHub' : 'Saved in this browser');
+        const grown = instead && s.find(instead);
+        if (grown) { tweak(s, instead, { archived: today() }); if (s === space) renderList(); }
+        toast(`${s.conn ? 'Saved to GitHub' : 'Saved in this browser'}${grown ? '. The sticky is in the Archive' : ''}`);
       }
     };
 
     setTimeout(() => {
       const first = handoff || (isNote && !item) || (book && !draft && title.value) ? body : title;
       first.focus({ preventScroll: first === body });
-      if (here.from && (book ? first === body : true)) first.select(); // so pasting replaces the outline
+      if (here.from && !instead && (book ? first === body : true)) first.select(); // so pasting replaces the outline
     });
     const form = h('form', { class: 'stack', onsubmit, oninput, novalidate: true },
       h('h1', {}, handoff ? 'Paste newer handoff' : `${base ? 'Edit' : 'New'} ${book ? book.one : kind}`),
@@ -1408,7 +1811,14 @@
         if (!info.private) throw new Error('This repo is public, so anyone could read your notes. Make it private first.');
         conn.branch = info.default_branch;
         conn.items = await new C.GitHub(conn).pull([]);
-        if (s.conn && key(s.conn) === key(where)) conn.usage = s.conn.usage;
+        if (s.conn && key(s.conn) === key(where)) {
+          conn.usage = s.conn.usage;
+          for (const l of s.late()) { // changes made while the old token had stopped working
+            const at = conn.items.findIndex((i) => i.path === l.path);
+            if (at < 0 && !l.sha) conn.items.push(l);
+            else if (at >= 0 && conn.items[at].sha === l.sha) conn.items[at] = l;
+          }
+        }
         s.connect(conn, remember.checked);
         if (s === space) renderTop();
         setStatus(s, 'Synced with GitHub');
@@ -1451,7 +1861,11 @@
         h('h2', {}, 'Disconnect this device'),
         h('p', { class: 'soft' }, 'Removes the token and downloaded notes from this browser. Your notes stay on GitHub.'),
         h('div', { class: 'row' }, button('Disconnect', async () => {
+          await sendLate(s);
           await s.queue;
+          const left = s.late().length;
+          if (left && !(await ask('Some changes are not on GitHub yet', `${left} small ${left === 1 ? 'change' : 'changes'} would be lost.`,
+            [['Stay connected', null, 'primary'], ['Disconnect anyway', true, 'danger']]))) return;
           s.disconnect();
           renderTop();
           go({ name: 'home' }, { force: true });
@@ -1658,7 +2072,7 @@
 
   const SHORTCUTS = [
     ['/ or Ctrl+K', 'Search'], ['1 2 3 4 5', 'Show all, recipes, cases, notes, Playbook'], ['J and K', 'Next and previous in the list'],
-    ['N', 'New note'], ['R', 'New recipe'], ['C', 'New case'], ['P', 'New Playbook page'],
+    ['Q', 'Quick sticky'], ['N', 'New note'], ['R', 'New recipe'], ['C', 'New case'], ['P', 'New Playbook page'],
     ['Ctrl+Enter', 'Copy the open note, or save while editing'], ['E', 'Edit'], ['F', 'Favorite'],
     ['Ctrl+S', 'Save while editing'], ['Esc', 'Cancel or go back'],
     ['S', 'Refresh from GitHub'], ['O', 'Switch Personal and Official'], ['L', 'Lock now'], ['T', 'Light or dark theme'], ['?', 'Show this list'],
@@ -1682,6 +2096,7 @@
   }
 
   const LETTERS = {
+    q: quickSticky,
     n: () => go({ name: 'edit', kind: 'note' }),
     r: () => go({ name: 'edit', kind: 'recipe' }),
     c: () => go({ name: 'edit', kind: 'case' }),
@@ -1698,7 +2113,7 @@
     '?': showShortcuts,
   };
   ['all', 'recipe', 'case', 'note'].forEach((id, i) => {
-    LETTERS[i + 1] = () => browse(id);
+    LETTERS[i + 1] = () => (id === 'note' ? openNotes() : browse(id));
   });
   document.addEventListener('keydown', (e) => {
     if (!ready || $('ask').open || e.isComposing || e.repeat) return;
@@ -1724,7 +2139,11 @@
       LETTERS[e.key.toLowerCase()]();
     }
   });
-  window.addEventListener('beforeunload', (e) => { if (isDirty()) e.preventDefault(); });
+  window.addEventListener('beforeunload', (e) => {
+    // Without "Stay connected", closing the tab clears everything, also what still has to be uploaded.
+    if (isDirty() || Object.values(spaces).some((s) => s.conn && s.connStore === sessionStorage && s.late().length)) e.preventDefault();
+  });
+  document.addEventListener('visibilitychange', () => { if (document.hidden && ready) Object.values(spaces).forEach(sendLate); });
   // Another tab changed something: pick it up.
   window.addEventListener('storage', (e) => {
     if (e.key === LOCK || e.key === null) { if (!isDirty()) location.reload(); return; }

@@ -23,13 +23,14 @@
   }
 
   const LISTS = ['tags', 'aliases'];
-  const KNOWN = ['title', 'tags', 'aliases', 'favorite', 'status', 'date', 'created', 'updated'];
+  const KNOWN = ['title', 'tags', 'aliases', 'favorite', 'status', 'date', 'created', 'updated', 'color', 'pinned', 'until', 'archived'];
+  const YESNO = ['favorite', 'pinned'];
 
   function parseNote(text, path) {
     const src = String(text).replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n');
     const note = {
       title: '', tags: [], aliases: [], favorite: false, status: '', date: '', created: '', updated: '',
-      extra: [], body: src,
+      color: '', pinned: false, until: '', archived: '', extra: [], body: src,
     };
     const m = src.match(/^---\n([\s\S]*?)\n---(?:\n|$)/);
     if (m) {
@@ -45,7 +46,7 @@
             list.push(readScalar(lines[++i].replace(/^\s*-\s+/, '')));
           }
           note[key] = list;
-        } else if (key === 'favorite') note.favorite = /^(true|yes)$/i.test(kv[2].trim());
+        } else if (YESNO.includes(key)) note[key] = /^(true|yes)$/i.test(kv[2].trim());
         else note[key] = readScalar(kv[2]);
       }
     }
@@ -68,6 +69,10 @@
     if (n.date) out.push('date: ' + q(n.date));
     if (n.created) out.push('created: ' + q(n.created));
     if (n.updated) out.push('updated: ' + q(n.updated));
+    if (n.color) out.push('color: ' + q(n.color));
+    if (n.pinned) out.push('pinned: true');
+    if (n.until) out.push('until: ' + q(n.until));
+    if (n.archived) out.push('archived: ' + q(n.archived));
     for (const line of n.extra || []) out.push(line);
     out.push('---', '', String(n.body).replace(/\r\n?/g, '\n').trim(), '');
     return out.join('\n');
@@ -100,6 +105,58 @@
     for (let i = 2; used.has(path.toLowerCase()); i++) path = `${base}-${i}.md`;
     return path;
   }
+
+  // ---------- Stickies: notes shown as cards ----------
+
+  const COLORS = ['yellow', 'pink', 'blue', 'green', 'purple', 'orange'];
+  const NAMES_FILE = 'settings/colors.md'; // what each color means, shared by all devices
+
+  // "Show until" needs nothing saved when the day passes: the date alone moves it to the archive.
+  const isArchived = (note, today) => (!!note.archived && !/^(false|no)$/i.test(note.archived))
+    || (/^\d{4}-\d\d-\d\d$/.test(note.until) && note.until < today);
+
+  const TASK = /^(\s*(?:[-*+]|\d+[.)])\s+\[)([ xX])(\]\s.*)$/;
+
+  // Ticks or unticks the nth box, counted the way the app draws them: not inside code.
+  function toggleTask(body, n) {
+    let code = false;
+    let at = 0;
+    return body.split('\n').map((line) => {
+      if (/^\s*```/.test(line)) { code = !code; return line; }
+      const m = !code && line.match(TASK);
+      return m && at++ === n ? m[1] + (m[2] === ' ' ? 'x' : ' ') + m[3] : line;
+    }).join('\n');
+  }
+
+  // What fits on a card. A title taken from the first line isn't shown twice.
+  function cardText(note) {
+    let lines = note.body.split('\n');
+    let title = note.title;
+    const first = lines.findIndex((l) => l.trim());
+    if (first >= 0 && titleFrom(note.body) === title) {
+      // A list keeps its first item, and a title cut short gives way to the full line.
+      if (/^\s*(?:>|[-*+]\s|\d+[.)]\s)/.test(lines[first]) || title.endsWith('...')) title = '';
+      else lines = lines.slice(first + 1);
+    }
+    while (lines.length && !lines[0].trim()) lines.shift();
+    const all = lines.join('\n').trimEnd();
+    let body = lines.slice(0, 10).join('\n').trimEnd();
+    if (body.length > 420) body = body.slice(0, 420).replace(/\s+\S*$/, '');
+    return { title, body, more: body.length < all.length };
+  }
+
+  function readNames(body) {
+    const names = {};
+    for (const line of (body || '').split('\n')) {
+      const m = line.match(/^(\w+):\s*(.+)$/);
+      if (m && COLORS.includes(m[1])) names[m[1]] = m[2].trim().slice(0, 30);
+    }
+    return names;
+  }
+  const writeNames = (names) => COLORS.filter((c) => names[c]).map((c) => `${c}: ${names[c]}`).join('\n');
+
+  // Puts text under the first heading of a page's outline, in place of its hint.
+  const intoOutline = (outline, text) => outline.replace(/^\(.*\)$/m, () => text);
 
   // ---------- Blanks: {{like this}} ----------
 
@@ -423,7 +480,7 @@ ${latestHandoff(body)}`;
         throw e;
       }
       if (data.truncated) throw new GitHubError('other', 'This repo is too large to list. Use a repo just for your notes.');
-      return data.tree.filter((f) => f.type === 'blob' && /^(recipes|cases|notes|playbook)\/.+\.[mM][dD]$/.test(f.path));
+      return data.tree.filter((f) => f.type === 'blob' && (/^(recipes|cases|notes|playbook)\/.+\.[mM][dD]$/.test(f.path) || f.path === NAMES_FILE));
     }
 
     async blob(sha) { return fromBase64((await this.call('GET', `/git/blobs/${sha}`)).content); }
@@ -509,6 +566,7 @@ ${latestHandoff(body)}`;
   return {
     seal, unseal, createLock, openLock,
     BOOKS, bookOf, homeOf, cleanPage, isEmptyPage, underHeading, aboutPrompt, withAbout, rewritePrompt,
+    COLORS, NAMES_FILE, isArchived, toggleTask, cardText, readNames, writeNames, intoOutline,
     parseNote, writeNote, kindOf, newPath, findBlanks, fillBlanks, findSecrets, search,
     ago, titleFrom, preview, similar, notePrompt, HANDOFF_REQUEST, continuePrompt, addHandoff, latestHandoff,
     parseRepo, GitHub, GitHubError,
