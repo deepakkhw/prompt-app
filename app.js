@@ -10,7 +10,7 @@
     refusal = 'This browser is blocking storage for this page, so the app cannot run. Allow site data, then reload.';
   }
   if (refusal) {
-    document.body.classList.add('locked', 'reading');
+    document.body.classList.add('locked');
     $('main').textContent = refusal;
     return;
   }
@@ -35,6 +35,61 @@
   }
   const button = (label, onclick, cls, extra) => h('button', { type: 'button', class: cls, onclick, ...extra }, label);
 
+  // Line icons, drawn on a 24 by 24 grid.
+  const ICONS = {
+    home: 'M4 11.5 12 5l8 6.500V19a1 1 0 0 1-1 1h-4.500v-5.500h-5V20H5a1 1 0 0 1-1-1z',
+    all: 'M5 5h5v5H5zM14 5h5v5h-5zM5 14h5v5H5zM14 14h5v5h-5z',
+    recipe: 'M9.5 5C7.5 5 7 6 7 7.500v2C7 11 6.5 12 5 12c1.5 0 2 1 2 2.500v2C7 18 7.5 19 9.5 19M14.5 5c2 0 2.5 1 2.5 2.500v2c0 1.5.5 2.5 2 2.5-1.5 0-2 1-2 2.500v2c0 1.5-.5 2.5-2.5 2.5',
+    case: 'M4.5 8.500h15V18a1 1 0 0 1-1 1h-13a1 1 0 0 1-1-1zM9 8.500V6.500a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2M4.5 13h15',
+    note: 'M6 4.500h8.500L18 8v11.500H6zM9 10h6M9 13h6M9 16h3.5',
+    solved: 'M6 12.5 10.5 17 18.5 8',
+    search: 'M11 5a6 6 0 1 1 0 12 6 6 0 0 1 0-12zM15.5 15.5 20 20',
+    plus: 'M12 5.500v13M5.5 12h13',
+    settings: 'M4 8h9M17.5 8H20M4 16h2.500M11 16h9M13 8a2.2 2.2 0 1 0 4.4 0 2.2 2.2 0 1 0-4.4 0M6.5 16a2.2 2.2 0 1 0 4.4 0 2.2 2.2 0 1 0-4.4 0',
+    lock: 'M6 11h12v8.500H6zM8.5 11V8.500a3.5 3.5 0 0 1 7 0V11',
+    sun: 'M12 8.500a3.5 3.5 0 1 1 0 7 3.5 3.5 0 0 1 0-7zM12 3.500v1.500M12 19v1.500M3.5 12H5M19 12h1.500M6 6l1 1M17 17l1 1M6 18l1-1M17 7l1-1',
+    moon: 'M19 14.500A7.5 7.5 0 0 1 9.5 5a7.5 7.5 0 1 0 9.5 9.500z',
+    refresh: 'M19 12a7 7 0 1 1-2-4.900L19 9M19 4.500V9h-4.5',
+    open: 'M8 16 16 8M9.5 8H16v6.5',
+    help: 'M9 9.5a3 3 0 1 1 4.6 2.5c-1 .7-1.6 1.2-1.6 2.5M12 18v.1',
+    back: 'M14.5 6 8.5 12l6 6',
+  };
+  function svg(name) {
+    const NS = 'http://www.w3.org/2000/svg';
+    const el = document.createElementNS(NS, 'svg');
+    el.setAttribute('viewBox', '0 0 24 24');
+    el.setAttribute('class', 'svg');
+    el.setAttribute('aria-hidden', 'true');
+    const line = document.createElementNS(NS, 'path');
+    line.setAttribute('d', ICONS[name]);
+    el.append(line);
+    return el;
+  }
+
+  // ---------- Theme: follows the device until you press the button ----------
+
+  const THEME = 'prompts.theme';
+  const deviceDark = window.matchMedia('(prefers-color-scheme: dark)');
+  const isDark = () => (localStorage.getItem(THEME) || (deviceDark.matches ? 'dark' : 'light')) === 'dark';
+  function applyTheme() {
+    document.documentElement.dataset.theme = isDark() ? 'dark' : 'light';
+    document.querySelectorAll('meta[name="theme-color"]').forEach((m) => { m.content = isDark() ? '#19161c' : '#e9e7e9'; });
+    const b = document.querySelector('.theme');
+    if (!b) return;
+    b.replaceChildren(svg(isDark() ? 'sun' : 'moon'));
+    b.title = `${isDark() ? 'Light' : 'Dark'} theme (shortcut: T)`;
+    b.setAttribute('aria-label', `Switch to ${isDark() ? 'light' : 'dark'} theme`);
+  }
+  function flipTheme() {
+    const next = isDark() ? 'light' : 'dark';
+    // Choosing what the device already uses goes back to following it.
+    if ((next === 'dark') === deviceDark.matches) localStorage.removeItem(THEME);
+    else localStorage.setItem(THEME, next);
+    applyTheme();
+  }
+  deviceDark.addEventListener('change', applyTheme);
+  applyTheme();
+
   let toastTimer;
   function toast(text) {
     $('toast').textContent = text;
@@ -51,7 +106,7 @@
       let answer = null;
       d.replaceChildren(h('div', { class: 'stack' },
         h('h2', {}, title), typeof content === 'string' ? h('p', {}, content) : content,
-        h('div', { class: 'row' }, choices.map(([label, value, cls]) =>
+        h('div', { class: choices.length > 2 ? 'row many' : 'row' }, choices.map(([label, value, cls]) =>
           button(label, () => { answer = value; d.close(); }, cls)))));
       d.addEventListener('close', () => done(answer), { once: true });
       d.showModal();
@@ -274,7 +329,9 @@
   const spaces = { personal: makeSpace('personal'), official: makeSpace('official') };
   let space = localStorage.getItem('prompts.space') === 'official' ? spaces.official : spaces.personal;
   let filter = 'all';
-  let view = { name: 'home' };
+  let tag = ''; // narrows the list: a tag, or 'is:open' / 'is:solved' for cases
+  let place = { name: 'home' }; // the dashboard or the list: where Back leads
+  let view = place;
   let isDirty = () => false;
 
   async function mayLeave() {
@@ -283,27 +340,52 @@
       [['Keep editing', null, 'primary'], ['Discard', true, 'danger']])) === true;
   }
 
-  // The browser's Back button returns to the list instead of leaving the app.
+  // The browser's Back button goes up one level instead of leaving the app.
   let pushed = false;
+  let leaving = false; // the app itself went back; that event can arrive after the next page was opened
   window.addEventListener('popstate', async () => {
+    if (leaving) {
+      leaving = false;
+      if (pushed) history.pushState(null, '');
+      return;
+    }
     if (!pushed || !ready) return;
     pushed = false;
-    if (!(await go({ name: 'home' }))) { pushed = true; history.pushState(null, ''); }
+    if (!(await go(view.name === 'list' ? { name: 'home' } : place))) { pushed = true; history.pushState(null, ''); }
   });
 
   async function go(next, { force } = {}) {
     if (!force && !(await mayLeave())) return false;
     if (view.name === 'edit') view.drop();
     isDirty = () => false;
+    // Opening something from the dashboard shows its own kind in the list beside it.
+    if (['home', 'settings', 'library'].includes(view.name) && (next.name === 'note' || next.name === 'edit')) {
+      filter = next.path ? C.kindOf(next.path) : next.kind;
+      tag = '';
+      $('q').value = '';
+    }
+    if (next.name === 'home' || next.name === 'list') place = next;
     view = next;
-    const reading = next.name !== 'home' || !!next.open;
-    document.body.classList.toggle('reading', reading);
+    document.body.dataset.view = next.name;
+    const reading = next.name !== 'home';
     if (reading && !pushed) { pushed = true; history.pushState(null, ''); }
-    else if (!reading && pushed) { pushed = false; history.back(); }
+    else if (!reading && pushed) { pushed = false; leaving = true; history.back(); }
     renderList();
     renderMain();
     $('main').scrollTop = 0;
     return true;
+  }
+
+  // Opens the list on one kind, optionally narrowed to a tag or ready for typing.
+  async function browse(kind, { only = '', search, q = '' } = {}) {
+    if (!(await go({ name: 'list' }))) return;
+    filter = kind;
+    tag = only;
+    $('q').value = q;
+    renderList();
+    renderMain();
+    $('list').scrollTop = 0;
+    if (search) $('q').focus();
   }
 
   // ---------- Sync ----------
@@ -311,19 +393,47 @@
   function setStatus(s, text, bad) {
     s.status = text;
     s.bad = !!bad;
-    const el = $('sync'); // only the text changes, so a click in progress isn't lost
-    if (s !== space || !el) return;
-    el.textContent = text;
-    el.className = s.bad ? 'bad' : '';
+    if (s === space) showSync();
+  }
+
+  const SYNCED = 'Synced with GitHub';
+  function syncText(s) {
+    if (!s.conn) return 'Demo: saved only in this browser';
+    const when = s.conn.synced ? C.ago(s.conn.synced) : '';
+    if (!s.status || s.status === SYNCED) return when ? `Synced ${when}` : 'Connected to GitHub';
+    return s.bad && when ? `${s.status}. Last synced ${when}` : s.status;
+  }
+  // Only the text changes, so a click in progress on the top bar isn't lost.
+  function showSync() {
+    const el = $('sync');
+    if (!el) return;
+    const text = syncText(space);
+    if (el.textContent !== text) el.textContent = text;
+    el.className = space.bad ? 'bad' : '';
+    el.title = space.conn?.synced ? `Last synced: ${new Date(space.conn.synced).toLocaleString()}` : '';
+  }
+  setInterval(() => {
+    if (!ready || document.hidden) return;
+    showSync();
+    syncIfOld();
+  }, 1000);
+  // Checks GitHub every 5 minutes while the app is on screen, or 1 minute after a failed try.
+  function syncIfOld() {
+    const s = space;
+    if (!s.conn || s.syncing || Date.now() - Math.max(s.conn.synced || 0, (s.tried || 0) - 240000) < 300000) return;
+    sync(s, true);
   }
 
   // Redraws an open note only if it really changed.
   function refreshNote() {
-    if (view.name === 'note' && view.item?.text !== space.find(view.path)?.text) renderMain();
+    if (view.repaint) view.repaint();
+    else if (view.name === 'list' || (view.name === 'note' && view.item?.text !== space.find(view.path)?.text)) renderMain();
   }
 
   async function sync(s, quiet) {
     if (!s.conn) return;
+    s.syncing = true;
+    s.tried = Date.now();
     setStatus(s, 'Checking GitHub...');
     await s.enqueue(async () => {
       const conn = s.conn;
@@ -349,6 +459,7 @@
         if (!quiet || e.kind === 'auth' || e.kind === 'public') toast(e.message);
       }
     });
+    s.syncing = false;
   }
 
   // Returns the saved item, or null if it wasn't saved (the editor then stays open).
@@ -361,6 +472,7 @@
     try {
       return await s.enqueue(async () => {
         const item = await s.client().put(path, text, baseSha, message);
+        s.conn.synced = Date.now();
         s.put(item);
         setStatus(s, 'Synced with GitHub');
         return item;
@@ -441,24 +553,64 @@
 
   // ---------- Top bar and list ----------
 
+  const KINDS = { recipe: 'Recipes', case: 'Cases', note: 'Notes' };
+  const NAV = [['home', 'Home'], ['all', 'Everything'], ...Object.entries(KINDS)];
+  const round = (name, label, onclick, hint, cls = '') =>
+    button([svg(name), h('span', { class: 'label' }, label)], onclick, `round ${cls}`, { 'aria-label': label, title: hint || label });
+
   function renderTop() {
     document.body.dataset.space = space.id;
     $('top').replaceChildren(
-      button('Prompts and cases', () => go({ name: 'home', open: true }), 'plain name'),
+      button([h('span', { class: 'orb' }), h('span', { class: 'brand' }, 'Prompts')], () => go({ name: 'home' }), 'name', { 'aria-label': 'Home' }),
       h('div', { class: 'switch', role: 'group', 'aria-label': 'Space' }, Object.values(spaces).map((s) =>
         button(NAMES[s.id], () => switchTo(s), '', { 'aria-pressed': String(s === space) }))),
-      h('span', { class: 'grow' }),
-      h('span', { id: 'sync', class: space.bad ? 'bad' : '' },
-        space.conn ? space.status || 'Connected to GitHub' : 'Demo: saved only in this browser'),
-      ...(space.conn ? [button('Refresh', () => sync(space), '', { title: 'Shortcut: S' })] : []),
-      button(space.conn ? 'Settings' : 'Connect GitHub', () => go({ name: 'settings' })),
-      ...(key ? [button('Lock', () => lockNow(), '', { title: 'Shortcut: L' })] : []),
-    );
+      button([svg('plus'), h('span', { class: 'label' }, 'New')], create, 'primary create', { 'aria-label': 'New' }),
+      h('nav', { id: 'nav', 'aria-label': 'Sections' }),
+      h('div', { class: 'foot' },
+        h('span', { id: 'sync' }),
+        space.conn && round('refresh', 'Refresh', () => sync(space), 'Refresh from GitHub (shortcut: S)'),
+        key && round('lock', 'Lock', () => lockNow(), 'Lock (shortcut: L)'),
+        round(isDark() ? 'sun' : 'moon', 'Theme', flipTheme, '', 'theme'),
+        round('help', 'Keyboard shortcuts', showShortcuts, 'Keyboard shortcuts (?)', 'keys'),
+        round('settings', space.conn ? 'Settings' : 'Connect GitHub', () => go({ name: 'settings' }), '', 'gear')));
+    renderNav();
+    applyTheme();
+    showSync();
+  }
+
+  // The side menu, and the same places as tabs at the bottom of a phone.
+  function renderNav() {
+    const nav = $('nav');
+    if (!nav) return;
+    const now = view.name === 'home' ? 'home' : view.name === 'settings' ? '' : view.name === 'library' ? 'recipe' : filter;
+    const counts = { all: space.items.length };
+    for (const i of space.items) counts[C.kindOf(i.path)] = (counts[C.kindOf(i.path)] || 0) + 1;
+    const open = (id) => () => (id === 'home' ? go({ name: 'home' }) : browse(id));
+    const link = (where) => ([id, label]) => button(
+      [svg(id), h('span', { class: 'label' }, label), id !== 'home' && h('span', { class: 'count' }, String(counts[id] || 0))].filter(Boolean),
+      open(id), '', { 'aria-current': now === id ? 'page' : null, 'data-k': `${where}-${id}` });
+    nav.replaceChildren(...NAV.map(link('nav')));
+    const tabs = NAV.filter(([id]) => id !== 'all').map(link('tab'));
+    tabs.splice(2, 0, button([svg('plus')], create, 'primary create', { 'aria-label': 'New', 'data-k': 'tab-new' }));
+    $('tabs').replaceChildren(...tabs);
+  }
+
+  // One button for all three kinds, each explained, so nobody has to know the difference beforehand.
+  async function create() {
+    const option = (kind, title, text) => [[svg(kind), h('span', {}, h('strong', {}, title), h('small', {}, text))], kind, 'option'];
+    const kind = await ask('What would you like to add?', h('span', { class: 'sr' }, 'Choose one'), [
+      option('note', 'Note', 'Anything worth remembering'),
+      option('case', 'Case', 'A problem you are working on, to continue in any AI'),
+      option('recipe', 'Recipe', 'A prompt you use again, with blanks to fill in'),
+      option('all', 'Expert template', 'A ready prompt where the AI acts as a specialist'),
+      ['Cancel', null]]);
+    if (kind) go(kind === 'all' ? { name: 'library' } : { name: 'edit', kind });
   }
 
   async function switchTo(s) {
-    if (s === space || !(await go({ name: 'home' }))) return;
+    if (s === space || !(await go({ name: place.name }))) return;
     space = s;
+    tag = '';
     localStorage.setItem('prompts.space', s.id);
     $('q').value = '';
     renderTop();
@@ -475,61 +627,278 @@
     toast('Here is the draft you had not saved.');
   }
 
+  function icon(path, note) {
+    const kind = C.kindOf(path);
+    const solved = kind === 'case' && note.status === 'solved';
+    return h('span', { class: `kind k-${solved ? 'solved' : kind}` }, svg(solved ? 'solved' : kind));
+  }
+
+  function entry({ path, note }, extra, query = $('q').value) {
+    const kind = { recipe: 'Recipe', note: 'Note', case: note.status === 'solved' ? 'Solved case' : 'Open case' }[C.kindOf(path)];
+    return button([
+      icon(path, note),
+      h('span', { class: 'words' }, h('strong', {}, note.title),
+        h('span', { class: 'preview' }, C.preview(note, query)),
+        h('span', { class: 'chips' }, h('span', { class: C.kindOf(path) === 'case' ? 'kindname' : 'sr' }, kind), note.tags.map((t) => h('span', { class: 'chip' }, t)))),
+      note.favorite && h('span', { class: 'star', role: 'img', 'aria-label': 'Favorite' }, '\u2605'),
+    ].filter(Boolean), () => go({ name: 'note', path }), 'entry', extra);
+  }
+
+  // "You've seen this before": earlier cases and notes that share telling words with what you type.
+  // They open in place, so nothing you are writing is lost.
+  function seenBefore(s, ownPath) {
+    const el = h('section', { class: 'seen', 'aria-live': 'polite', hidden: true });
+    let timer;
+    let shown = '';
+    const look = (text) => {
+      const pool = s.items.filter((i) => i.path !== ownPath && C.kindOf(i.path) !== 'recipe').map((i) => ({ path: i.path, note: noteOf(i) }));
+      const found = C.similar(pool, text);
+      const now = JSON.stringify(found.map((e) => [e.path, e.shared]));
+      if (now === shown) return; // leave an opened one alone while you type
+      shown = now;
+      el.hidden = !found.length;
+      el.replaceChildren(h('h2', {}, "You've seen this before"), h('div', { class: 'group' }, found.map((e) => h('details', {},
+        h('summary', {}, icon(e.path, e.note), h('span', { class: 'words' }, h('strong', {}, e.note.title),
+          h('span', { class: 'preview' }, `${e.note.status === 'solved' ? 'Solved. ' : ''}Also mentions ${e.shared.slice(0, 4).join(', ')}`))),
+        rich(C.latestHandoff(e.note.body))))));
+    };
+    return { el, look, soon: (text) => { clearTimeout(timer); timer = setTimeout(look, 400, text); } };
+  }
+
   function results() {
     const entries = space.items
       .filter((i) => filter === 'all' || C.kindOf(i.path) === filter)
-      .map((item) => ({ path: item.path, note: noteOf(item) }));
+      .map((item) => ({ path: item.path, note: noteOf(item) }))
+      .filter((e) => !tag || (tag.startsWith('is:') ? (e.note.status === 'solved') === (tag === 'is:solved') : e.note.tags.includes(tag)));
     return C.search(entries, $('q').value, space.data.usage);
   }
 
   function renderList() {
     const focused = document.activeElement?.dataset.k;
-    $('filters').replaceChildren(...[['all', 'All'], ['recipe', 'Recipes'], ['case', 'Cases'], ['note', 'Notes']].map(([id, label]) =>
-      button(label, () => { filter = id; renderList(); }, 'plain', { 'aria-pressed': String(filter === id), 'data-k': id })));
+    renderNav();
+    // Quick filters: the most used tags of this kind, and open or solved for cases.
+    const mine = space.items.filter((i) => filter === 'all' || C.kindOf(i.path) === filter).map(noteOf);
+    const often = new Map();
+    mine.forEach((n) => new Set(n.tags).forEach((t) => often.set(t, (often.get(t) || 0) + 1)));
+    const tags = [...often].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).slice(0, 5).map(([t]) => t);
+    if (tag && !tag.startsWith('is:') && !tags.includes(tag)) tags.unshift(tag);
+    const pills = [['', 'All'], ...(filter === 'case' ? [['is:open', 'Open'], ['is:solved', 'Solved']] : []), ...tags.map((t) => [t, t])];
+    $('listname').replaceChildren(h('h2', {}, KINDS[filter] || 'Everything'),
+      filter === 'all' ? round('plus', 'New', create) : round('plus', `New ${filter}`, () => go({ name: 'edit', kind: filter })));
+    $('q').placeholder = filter === 'all' ? 'Search everything' : `Search ${KINDS[filter].toLowerCase()}`;
+    $('filters').hidden = pills.length < 3;
+    const across = $('filters').scrollLeft;
+    $('filters').replaceChildren(...pills.map(([id, label]) =>
+      button(label, () => { tag = id; renderList(); }, '', { 'aria-pressed': String(tag === id), 'data-k': `pill-${id}` })));
+    $('filters').scrollLeft = across;
     const rows = results();
-    $('list').replaceChildren(...(rows.length ? rows.map(({ path, note }) => {
-      const kind = { recipe: 'Recipe', note: 'Note', case: note.status === 'solved' ? 'Case, solved' : 'Case, open' }[C.kindOf(path)];
-      return h('li', {}, button([
-        h('strong', {}, (note.favorite ? '★ ' : '') + note.title),
-        h('small', {}, [kind, ...note.tags].join(' · ')),
-      ], () => go({ name: 'note', path }), '', { 'aria-current': String(view.path === path), 'data-k': path }));
-    }) : [h('li', { class: 'none' }, $('q').value ? 'Nothing matches. Try fewer or different words.' : 'Nothing here yet.')]));
-    $('new').replaceChildren(
-      button('New note', () => go({ name: 'edit', kind: 'note' }), '', { title: 'Shortcut: N' }),
-      button('New recipe', () => go({ name: 'edit', kind: 'recipe' }), '', { title: 'Shortcut: R' }),
-      button('New case', () => go({ name: 'edit', kind: 'case' }), '', { title: 'Shortcut: C' }));
+    const none = () => h('li', { class: 'none' },
+      h('p', {}, $('q').value || tag ? 'Nothing matches here.' : 'Nothing here yet.'),
+      ($('q').value || tag) && (filter !== 'all' || tag) && button('Search everything', () => { filter = 'all'; tag = ''; renderList(); $('q').focus(); }));
+    $('list').replaceChildren(...(rows.length ? rows.map((row) =>
+      h('li', {}, entry(row, { 'aria-current': String(view.path === row.path), 'data-k': row.path }))) : [none()]));
     // Redrawing replaces the buttons, so give the keyboard its place back.
-    if (focused) [...$('side').querySelectorAll('[data-k]')].find((b) => b.dataset.k === focused)?.focus();
+    if (focused) [...document.querySelectorAll('[data-k]')].find((b) => b.dataset.k === focused)?.focus();
+  }
+
+  // ---------- Formatted text ----------
+
+  // Shows simple Markdown by building elements, so text in a note can never run as HTML.
+  const INLINE = /(`[^`\n]+`|\*\*[^*\n]+\*\*|\[[^\]\n]+\]\(https?:\/\/[^\s)]+\)|https?:\/\/[^\s<>()\[\]`"']*[^\s<>()\[\]`"'.,;:!?])/;
+  function inline(text) {
+    const link = (label, href) => h('a', { href, title: href, target: '_blank', rel: 'noopener noreferrer' }, label);
+    return text.split(INLINE).filter(Boolean).map((part) => {
+      if (/^`[^`]+`$/.test(part)) return h('code', {}, part.slice(1, -1));
+      if (/^\*\*[^*]+\*\*$/.test(part)) return h('strong', {}, part.slice(2, -2));
+      const named = part.match(/^\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)$/);
+      if (named) return link(named[1], named[2]);
+      return /^https?:\/\/\S+$/.test(part) ? link(part, part) : part;
+    });
+  }
+
+  const ITEM = /^(\s*)(?:[-*+]|(\d+)[.)])\s+(.*)$/;
+  function rich(text) {
+    const out = h('div', { class: 'note rich' });
+    const lines = text.split('\n');
+    const isPlain = (l) => l.trim() && !/^\s*(```|#{1,6}\s|>|\|)/.test(l) && !ITEM.test(l) && !/^\s*([-*_])\1{2,}\s*$/.test(l);
+    const take = (test) => { const got = []; while (lines.length && test(lines[0])) got.push(lines.shift()); return got; };
+    while (lines.length) {
+      const line = lines[0];
+      if (!line.trim()) lines.shift();
+      else if (/^\s*```/.test(line)) {
+        lines.shift();
+        out.append(h('pre', {}, take((l) => !/^\s*```/.test(l)).join('\n')));
+        lines.shift();
+      } else if (/^\s*#{1,6}\s/.test(line)) out.append(h('h3', {}, inline(lines.shift().replace(/^\s*#+\s+/, ''))));
+      else if (/^\s*([-*_])\1{2,}\s*$/.test(line)) { lines.shift(); out.append(h('hr')); }
+      else if (/^\s*\|/.test(line)) out.append(h('pre', {}, take((l) => /^\s*\|/.test(l)).join('\n')));
+      else if (/^\s*>/.test(line)) out.append(h('blockquote', {}, inline(take((l) => /^\s*>/.test(l)).map((l) => l.replace(/^\s*>\s?/, '')).join('\n'))));
+      else if (ITEM.test(line)) {
+        const numbered = !!line.match(ITEM)[2];
+        const items = take((l) => ITEM.test(l) && !!l.match(ITEM)[2] === numbered).map((l) => l.match(ITEM));
+        out.append(h(numbered ? 'ol' : 'ul', {}, items.map(([, indent, number, words]) =>
+          h('li', { class: indent.length > 1 ? 'deep' : '', value: number },
+            inline(words.replace(/^\[ \]\s/, '\u2610 ').replace(/^\[[xX]\]\s/, '\u2611 '))))));
+      } else out.append(h('p', {}, inline((take(isPlain).join('\n') || lines.shift()))));
+    }
+    return out;
   }
 
   // ---------- Main pages ----------
 
-  const back = () => button('Back to list', () => go({ name: 'home' }), 'back');
+  const back = () => button([svg('back'), place.name === 'list' ? 'Back to list' : 'Home'], () => go(place), 'back');
 
   function renderMain() {
-    const page = { home: homePage, note: notePage, edit: editPage, settings: settingsPage }[view.name]();
+    const page = { home: homePage, library: libraryPage, list: listPage, note: notePage, edit: editPage, settings: settingsPage }[view.name]();
     $('main').replaceChildren(page);
   }
 
+  const greeting = () => {
+    const hour = new Date().getHours();
+    return hour < 5 ? 'Working late?' : hour < 12 ? 'Good morning' : hour < 17 ? 'Good afternoon' : 'Good evening';
+  };
+  const copyHandoff = () => copy(C.HANDOFF_REQUEST, 'Copied. Paste it into the AI you are leaving.');
+
+  // The dashboard answers, in order: find it, pick up where I left off, start something.
+  function dashboard() {
+    const all = C.search(space.items.map((item) => ({ path: item.path, note: noteOf(item) })), '', space.data.usage);
+    const of = (kind) => all.filter((e) => C.kindOf(e.path) === kind);
+    const openCases = of('case').filter((e) => e.note.status !== 'solved');
+    const card = (kind, text) => button([
+      h('span', { class: 'cardtext' }, h('strong', {}, KINDS[kind]), h('small', {}, text)),
+      h('span', { class: 'go' }, svg('open'))], () => browse(kind), `card k-${kind}`);
+    const panel = (title, more, ...kids) => h('section', { class: 'panel' },
+      h('div', { class: 'panelhead' }, h('h2', {}, title), more), ...kids);
+
+    return [
+      h('div', { class: 'cards' },
+        card('recipe', `${of('recipe').length} ready to use`),
+        card('case', `${openCases.length} open`),
+        card('note', `${of('note').length} saved`)),
+      h('div', { class: 'col' },
+        panel('Continue a case', openCases.length > 3 && button('See all', () => browse('case', { only: 'is:open' })),
+          openCases.length ? h('div', { class: 'group' }, openCases.slice(0, 3).map((e) => entry(e)))
+            : h('div', { class: 'empty' }, h('p', { class: 'soft' }, 'No open cases. Start one when a problem needs more than one sitting.'),
+              button('New case', () => go({ name: 'edit', kind: 'case' })))),
+        h('section', { class: 'panel handoff' },
+          h('div', { class: 'panelhead' }, h('h2', {}, 'Switching to another AI?')),
+          h('ol', { class: 'steps' },
+            h('li', {}, h('p', {}, 'Ask the AI you are leaving for a summary.'), button('Copy request', copyHandoff, 'primary')),
+            h('li', {}, h('p', {}, 'Save its answer as a case. Take out anything private.'),
+              button('New case', () => go({ name: 'edit', kind: 'case' }))),
+            h('li', {}, h('p', {}, 'Open the case and copy it into the next AI.'),
+              button('Show cases', () => browse('case')))))),
+      panel('Start with a recipe', h('div', { class: 'row' }, button('Expert templates', () => go({ name: 'library' })), button('See all', () => browse('recipe'))),
+        of('recipe').length ? h('div', { class: 'group pair' }, of('recipe').slice(0, 6).map((e) => entry(e)))
+          : h('div', { class: 'empty' }, h('p', { class: 'soft' }, 'A recipe is a prompt you use again, with blanks to fill in.'),
+            button('New recipe', () => go({ name: 'edit', kind: 'recipe' })))),
+      space.id === 'official' && h('p', { class: 'warn full' },
+        'Official space: connect only a repo your employer approves for work data, and paste cases only into AIs approved for it.'),
+    ].filter(Boolean);
+  }
+
+  // Searching here shows the matches in place, so you stay on Home until you open one.
   function homePage() {
-    const step = (title, text, btn) => h('li', {}, h('div', {}, h('h2', {}, title), h('p', { class: 'soft' }, text)), btn);
-    const open = !key && Object.values(spaces).some((s) => s.conn);
-    return h('div', { class: 'stack' }, back(),
-      open && h('div', { class: 'warn row' },
+    const here = view; // keeps the words typed, for when you come back from a result
+    const below = h('div', { class: 'below' });
+    const q = h('input', { type: 'search', placeholder: 'Search everything', 'aria-label': 'Search everything', value: here.q || '', autocomplete: 'off', spellcheck: 'false' });
+    const matches = () => C.search(space.items.map((item) => ({ path: item.path, note: noteOf(item) })), q.value, space.data.usage);
+    const paint = () => {
+      here.q = q.value;
+      const searching = !!q.value.trim();
+      page.classList.toggle('searching', searching);
+      if (!searching) { below.replaceChildren(...dashboard()); return; }
+      const found = matches();
+      below.replaceChildren(h('section', { class: 'panel full', 'aria-live': 'polite' },
+        h('div', { class: 'panelhead' },
+          h('h2', {}, found.length ? `${found.length} ${found.length === 1 ? 'match' : 'matches'}` : 'Nothing matches'),
+          found.length > 10 ? button('Show all in the list', () => browse('all', { q: q.value })) : null),
+        found.length ? h('div', { class: 'group pair' }, found.slice(0, 10).map((e) => entry(e, {}, q.value)))
+          : h('p', { class: 'soft empty' }, 'Try fewer or different words.')));
+    };
+    q.addEventListener('input', paint);
+    const page = h('div', { class: 'home', onkeydown: (e) => {
+      const rows = [...below.querySelectorAll('.entry')];
+      if (e.target === q && e.key === 'Enter' && !e.isComposing && !e.ctrlKey && q.value.trim()) rows[0]?.click();
+      if (e.target === q && e.key === 'Escape' && q.value) { e.preventDefault(); e.stopPropagation(); q.value = ''; paint(); }
+      const at = rows.indexOf(document.activeElement);
+      if ((e.key !== 'ArrowDown' && e.key !== 'ArrowUp') || (at < 0 && e.target !== q)) return;
+      e.preventDefault();
+      const to = at + (e.key === 'ArrowDown' ? 1 : -1);
+      (to < 0 ? q : rows[Math.min(to, rows.length - 1)])?.focus();
+    } },
+      !key && Object.values(spaces).some((s) => s.conn) && h('div', { class: 'warn row full' },
         h('span', {}, "Your GitHub token isn't encrypted in this browser."),
         button('Set a passphrase', () => go({ name: 'settings' }))),
-      h('h1', {}, 'Switching to another AI?'),
-      h('ul', { class: 'steps' },
-        step('Get a handoff note', 'Paste this into the AI you are leaving. It will summarize everything so far.',
-          button('Copy handoff request', () => copy(C.HANDOFF_REQUEST, 'Copied. Paste it into the AI you are leaving.'), 'primary')),
-        step('Save it as a case', "Paste the AI's note here and check that nothing private is left in it.",
-          button('New case', () => go({ name: 'edit', kind: 'case' }))),
-        step('Continue anywhere', 'Open the case and copy it for the next AI, with instructions to carry on.',
-          button('Show cases', () => { filter = 'case'; $('q').value = ''; go({ name: 'home' }); }))),
-      h('p', { class: 'soft' }, 'For a new task, open a recipe, fill in the blanks and copy it. Save anything else worth remembering as a note.'),
-      h('div', { class: 'row keys' }, button('Keyboard shortcuts', showShortcuts, '', { title: 'Shortcut: ?' })),
-      space.id === 'official' && h('p', { class: 'warn' },
-        'Official space: connect only a repo your employer approves for work data, and paste cases only into AIs approved for it.'));
+      h('section', { class: 'panel hero' },
+        h('span', { class: 'orb big' }),
+        h('h1', {}, `${greeting()}${greeting().endsWith('?') ? '' : '.'} `, h('strong', {}, 'What are you working on?')),
+        h('label', { class: 'searchpill' }, svg('search'), q, h('kbd', { class: 'keys' }, 'Ctrl K'))),
+      below);
+    here.repaint = paint; // after a sync, without touching the search box
+    here.find = () => { q.focus(); q.select(); };
+    paint();
+    return page;
+  }
+
+  // ---------- Expert templates ----------
+
+  function libraryPage() {
+    const s = space;
+    const mine = (t) => s.items.find((i) => C.kindOf(i.path) === 'recipe' && noteOf(i).title === t.title);
+    let busy = false;
+    const add = (t) => save(s, C.newPath('recipe', t.title, s.items.map((i) => i.path)), null,
+      C.writeNote({ title: t.title, tags: t.tags, aliases: t.aliases, body: t.body, created: today(), updated: today() }), `Add ${t.title}`);
+    const run = async (list) => {
+      if (busy) { toast('Still adding...'); return; }
+      busy = true;
+      let done = 0;
+      try { for (const t of list) { if (!(await add(t))) break; done++; } } finally { busy = false; }
+      if (view === here) paint();
+      if (s === space) renderList();
+      if (done) toast(done === 1 ? 'Added to your recipes' : `Added ${done} recipes`);
+    };
+    const here = view;
+    const groups = [...new Set(window.TEMPLATES.map((t) => t.group))];
+    const page = h('div', { class: 'stack wide' });
+    const paint = () => {
+      const left = window.TEMPLATES.filter((t) => !mine(t));
+      page.replaceChildren(back(),
+        h('h1', {}, 'Expert templates'),
+        h('p', { class: 'soft' }, 'The AI works the way that expert would. Add one and fill in the blanks. To make a specific version, fill in the parts that stay the same and press Save as new.'),
+        h('div', { class: 'row' }, left.length > 1 ? button(`Add all ${left.length}`, () => run(left)) : h('span', { class: 'soft' }, left.length ? '' : 'All of them are in your recipes.')),
+        ...groups.flatMap((g) => [h('h2', {}, g), h('div', { class: 'templates' }, window.TEMPLATES.filter((t) => t.group === g).map((t) => {
+          const item = mine(t);
+          return h('section', { class: 'template' },
+            h('h3', {}, t.title), h('p', { class: 'soft' }, t.about),
+            h('details', {}, h('summary', {}, 'Read it'), h('pre', { class: 'note' }, t.body)),
+            item ? button('Open', () => go({ name: 'note', path: item.path })) : button([svg('plus'), 'Add'], () => run([t]), '', { 'aria-label': `Add ${t.title}` }));
+        }))]));
+    };
+    paint();
+    return page;
+  }
+
+  // Beside the list on wide screens, before anything is opened.
+  function listPage() {
+    const about = {
+      all: 'Pick something from the list, or search by any word you remember.',
+      recipe: 'Prompts you use again. Open one, fill in the blanks and copy it into any AI.',
+      case: 'Problems in progress. Each one keeps the facts, so any AI can carry on from there.',
+      note: 'Anything worth remembering. Notes come up again when you write about the same thing.',
+    }[filter];
+    return h('div', { class: 'overview' },
+      h('div', { class: `art k-${filter}` }),
+      h('h1', {}, KINDS[filter] || 'Everything'), h('p', { class: 'soft' }, about),
+      h('div', { class: 'row' }, filter === 'all' ? button([svg('plus'), 'New'], create, 'primary')
+        : button([svg('plus'), `New ${filter}`], () => go({ name: 'edit', kind: filter }), 'primary'),
+      filter === 'recipe' && button('Expert templates', () => go({ name: 'library' }))));
+  }
+
+  // A note titled by its own first heading doesn't show that heading a second time.
+  function withoutTitle(note) {
+    const [first, ...rest] = note.body.split('\n');
+    return /^#{1,6}\s/.test(first) && C.titleFrom(first) === note.title && rest.join('').trim() ? rest.join('\n') : note.body;
   }
 
   function notePage() {
@@ -540,17 +909,20 @@
     const kind = C.kindOf(item.path);
     const isCase = kind === 'case';
     const isRecipe = kind === 'recipe';
-    const body = h('pre', { class: 'note' });
+    const body = isRecipe ? h('pre', { class: 'note' }) : rich(isCase ? C.latestHandoff(note.body) : withoutTitle(note));
     const values = view.values ||= {}; // kept when the page is redrawn
     const blanks = isRecipe ? C.findBlanks(note.body) : [];
 
     const paint = () => {
-      if (!isRecipe) { body.textContent = isCase ? C.latestHandoff(note.body) : note.body; return; }
+      if (!isRecipe) return;
       const text = C.fillBlanks(note.body, values);
       body.replaceChildren(...text.split(/(\{\{[^{}]+\}\})/).map((part) =>
         (/^\{\{/.test(part) ? h('mark', {}, part) : part)));
     };
     paint();
+
+    const seen = seenBefore(space, item.path);
+    seen.look(isRecipe ? Object.values(values).join('\n') : `${note.title}\n${note.body}`);
 
     const copyNote = async () => {
       const s = space;
@@ -584,21 +956,14 @@
     const earlier = isCase && note.body.slice(note.body.indexOf('<!-- earlier handoffs -->') + 25).trim();
     const other = space === spaces.personal ? spaces.official : spaces.personal;
 
-    return h('div', { class: 'stack' }, back(),
-      h('div', { class: 'stack' },
+    return h('div', { class: blanks.length ? 'stack wide' : 'stack' }, back(),
+      h('div', { class: 'titled' }, h('div', {},
         h('h1', {}, note.title),
         h('div', { class: 'row' },
           isCase && h('span', { class: 'soft' }, note.status === 'solved' ? 'Solved case' : 'Open case'),
           note.updated && h('span', { class: 'soft' }, `Updated ${note.updated}`),
-          note.tags.map((t) => button(t, () => { $('q').value = t; renderList(); document.body.classList.remove('reading'); }, 'tag')))),
-      blanks.length > 0 && h('div', { class: 'stack' }, blanks.map((b) => h('label', { class: 'field' },
-        h('span', {}, b[0].toUpperCase() + b.slice(1)),
-        h('textarea', { value: values[b] || '', rows: Math.min(10, (values[b] || '').split('\n').length), oninput: (e) => {
-          values[b] = e.target.value;
-          e.target.rows = Math.min(10, e.target.value.split('\n').length);
-          paint();
-        } })))),
-      h('div', { class: 'row' },
+          note.tags.map((t) => button(t, () => browse('all', { only: t }), 'tag'))))),
+      h('div', { class: 'row tools' },
         button({ case: 'Copy for next AI', recipe: 'Copy prompt', note: 'Copy note' }[kind], copyNote, 'primary', { title: 'Shortcut: Ctrl+Enter' }),
         kind === 'note' && button('Copy for AI', () =>
           copy(C.notePrompt(note.title, note.body), 'Copied. Paste it into any AI and add your request at the end.')),
@@ -608,11 +973,24 @@
           : button('Mark solved', () => change({ status: 'solved', updated: today() }, `Solve ${note.title}`))),
         button('Edit', edit, '', { title: 'Shortcut: E' }),
         button(note.favorite ? 'Remove favorite' : 'Favorite', favorite, '', { title: 'Shortcut: F' }),
+        isRecipe && button('Save as new', () => go({ name: 'edit', kind: 'recipe', origin: { name: 'note', path: item.path, values },
+          from: { title: `${note.title} (my version)`, tags: note.tags.filter((t) => t !== 'template'), aliases: note.aliases, body: C.fillBlanks(note.body, values), extra: [], status: '' } }),
+        '', { title: 'Makes a new recipe with the blanks you filled in. The original stays as it is.' }),
         isRecipe && button(`Copy to ${NAMES[other.id]}`, () => copyAcross(item, note, other)),
         button('Delete', once(() => removeNote(item, note)), 'danger')),
-      body,
+      h('div', { class: blanks.length ? 'fill two' : 'fill' },
+        blanks.length > 0 && h('div', { class: 'stack' }, blanks.map((b) => h('label', { class: 'field' },
+          h('span', {}, b[0].toUpperCase() + b.slice(1)),
+          h('textarea', { value: values[b] || '', rows: Math.min(10, (values[b] || '').split('\n').length), oninput: (e) => {
+            values[b] = e.target.value;
+            e.target.rows = Math.min(10, e.target.value.split('\n').length);
+            paint();
+            seen.soon(Object.values(values).join('\n'));
+          } }))), seen.el),
+        body),
       isCase && note.body.includes('<!-- earlier handoffs -->') && h('details', {},
-        h('summary', {}, 'Earlier handoffs (not copied)'), h('pre', { class: 'note' }, earlier)));
+        h('summary', {}, 'Earlier handoffs (not copied)'), rich(earlier)),
+      !isRecipe && seen.el);
   }
 
   // Recipes only. Cases have no such button, so work details stay in their own space.
@@ -636,7 +1014,7 @@
     try {
       if (s.conn) await s.enqueue(() => s.client().remove(item.path, item.sha, `Delete ${note.title}`));
       s.drop(item.path);
-      if (view === here) go({ name: 'home' }, { force: true });
+      if (view === here) go(place, { force: true });
       else if (s === space) renderList();
       toast('Deleted');
     } catch (e) {
@@ -648,7 +1026,7 @@
   function editPage() {
     const s = space;
     const item = view.path && s.find(view.path);
-    const note = item ? noteOf(item) : { title: '', tags: [], aliases: [], body: '', extra: [], status: '' };
+    const note = item ? noteOf(item) : view.from || { title: '', tags: [], aliases: [], body: '', extra: [], status: '' };
     const draft = view.draft;
     const kind = item ? C.kindOf(item.path) : view.kind;
     const base = draft && draft.path ? { path: draft.path, sha: draft.sha } : item; // the version being edited
@@ -682,7 +1060,14 @@
       s.draft = null;
       s.storeDraft();
     };
-    const oninput = () => { clearTimeout(timer); timer = setTimeout(here.flush, 800); };
+    const seen = seenBefore(s, base?.path);
+    const typed = () => `${title.value}\n${body.value}`;
+    if (kind !== 'recipe') seen.look(typed());
+    const oninput = () => {
+      clearTimeout(timer);
+      timer = setTimeout(here.flush, 800);
+      if (kind !== 'recipe') seen.soon(typed());
+    };
 
     const split = (v) => [...new Set(v.split(',').map((x) => x.trim()).filter(Boolean))];
     const submit = h('button', { class: 'primary', title: 'Shortcut: Ctrl+S' }, 'Save');
@@ -724,7 +1109,7 @@
       }
     };
 
-    setTimeout(() => (handoff || (isNote && !item) ? body : title).focus());
+    setTimeout(() => { (handoff || (isNote && !item) ? body : title).focus(); if (here.from) title.select(); });
     const form = h('form', { class: 'stack', onsubmit, oninput, novalidate: true },
       h('h1', {}, handoff ? 'Paste newer handoff' : `${base ? 'Edit' : 'New'} ${kind}`),
       field('Title', isNote ? 'Optional. Left empty, the first line is used.' : null, title),
@@ -733,12 +1118,13 @@
           : isCase ? 'Remove passwords, keys, names and internal addresses.'
             : isNote ? "Don't keep passwords, bank details or ID numbers here."
             : 'Use {{double braces}} for parts that change each time.', body),
+      seen.el,
       field('Tags', 'Separate with commas.', tags),
       field('Also find it by', 'Words you might search for instead, separated by commas.', aliases),
       error,
       h('div', { class: 'row' }, submit,
         button('Cancel', () => go(here.leaveTo), '', { title: 'Shortcut: Esc' })));
-    here.leaveTo = item ? { name: 'note', path: item.path } : { name: 'home' };
+    here.leaveTo = here.origin || (item ? { name: 'note', path: item.path } : place);
     here.save = () => form.requestSubmit();
     return form;
   }
@@ -773,7 +1159,7 @@
       submit.disabled = true;
       submit.textContent = 'Connecting...';
       try {
-        const conn = { ...where, token: token.value.trim(), items: [], usage: {} };
+        const conn = { ...where, token: token.value.trim(), items: [], usage: {}, synced: Date.now() };
         const info = await new C.GitHub(conn).repo();
         if (!info.private) throw new Error('This repo is public, so anyone could read your notes. Make it private first.');
         conn.branch = info.default_branch;
@@ -897,7 +1283,7 @@
   }
 
   function lockScreen() {
-    document.body.classList.add('locked', 'reading');
+    document.body.classList.add('locked');
     const pass = secretInput('current-password');
     pass.id = 'pass';
     const keyhole = h('span', { class: 'keyhole' });
@@ -967,16 +1353,24 @@
       location.reload();
     }, 'plain');
 
-    const hour = new Date().getHours();
-    $('top').replaceChildren(h('span', { class: 'name' }, 'Prompts and cases'));
+    const time = h('div', { class: 'clock', 'aria-hidden': 'true' });
+    const date = h('p', { class: 'soft' });
+    const tick = () => {
+      const now = new Date();
+      time.textContent = now.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }).replace(/\s?[ap]m$/i, '');
+      date.textContent = now.toLocaleDateString([], { weekday: 'long', day: 'numeric', month: 'long' });
+    };
+    tick();
+    const ticking = setInterval(() => (time.isConnected ? tick() : clearInterval(ticking)), 1000);
+    $('top').replaceChildren();
     $('main').replaceChildren(h('form', { class: 'stack lockform', onsubmit, novalidate: true },
-      padlock,
-      h('h1', {}, hour < 5 ? 'Working late?' : hour < 12 ? 'Good morning' : hour < 17 ? 'Good afternoon' : 'Good evening'),
+      padlock, date, time,
+      h('h1', {}, greeting()),
       h('div', { class: 'field' },
         h('label', { for: 'pass' }, 'Passphrase'),
         h('div', { class: 'reveal' }, pass, show)),
       caps, message,
-      h('div', { class: 'row' }, submit, forgot)));
+      submit, forgot));
     pass.focus();
   }
 
@@ -1015,7 +1409,7 @@
     ['N', 'New note'], ['R', 'New recipe'], ['C', 'New case'],
     ['Ctrl+Enter', 'Copy the open note, or save while editing'], ['E', 'Edit'], ['F', 'Favorite'],
     ['Ctrl+S', 'Save while editing'], ['Esc', 'Cancel or go back'],
-    ['S', 'Refresh from GitHub'], ['O', 'Switch Personal and Official'], ['L', 'Lock now'], ['?', 'Show this list'],
+    ['S', 'Refresh from GitHub'], ['O', 'Switch Personal and Official'], ['L', 'Lock now'], ['T', 'Light or dark theme'], ['?', 'Show this list'],
   ];
   function showShortcuts() {
     ask('Keyboard shortcuts', h('div', { class: 'stack' },
@@ -1024,7 +1418,8 @@
     [['Close', null, 'primary']]);
   }
 
-  function step(by) {
+  async function step(by) {
+    if (view.name === 'home') await browse('all');
     const rows = results();
     if (!rows.length) return;
     const at = rows.findIndex((r) => r.path === view.path);
@@ -1045,10 +1440,11 @@
     s: () => sync(space),
     o: () => switchTo(space === spaces.personal ? spaces.official : spaces.personal),
     l: () => lockNow(),
+    t: flipTheme,
     '?': showShortcuts,
   };
   ['all', 'recipe', 'case', 'note'].forEach((id, i) => {
-    LETTERS[i + 1] = () => { filter = id; renderList(); };
+    LETTERS[i + 1] = () => browse(id);
   });
   document.addEventListener('keydown', (e) => {
     if (!ready || $('ask').open || e.isComposing || e.repeat) return;
@@ -1056,9 +1452,9 @@
     const typing = /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement?.tagName);
     if ((e.key === '/' && !typing) || (e.key.toLowerCase() === 'k' && mod && !e.shiftKey && !e.altKey)) {
       e.preventDefault();
-      if (view.name === 'note' || view.name === 'home') document.body.classList.remove('reading');
-      $('q').focus();
-      $('q').select();
+      if (view.find) view.find();
+      else if (!$('q').offsetParent) browse(filter, { search: true }); // the list is hidden on this screen
+      else { $('q').focus(); $('q').select(); }
     } else if (mod && !e.altKey && e.key === 'Enter') {
       if (view.save) { e.preventDefault(); view.save(); } else view.copy?.();
     } else if (mod && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 's') {
@@ -1068,8 +1464,8 @@
       e.preventDefault();
       if (document.activeElement === $('q') && $('q').value) { $('q').value = ''; renderList(); return; }
       if (typing && view.name !== 'edit') { document.activeElement.blur(); return; }
-      if (view.name !== 'home') go(view.leaveTo || { name: 'home' });
-    } else if (!typing && !mod && !e.altKey && Object.hasOwn(LETTERS, e.key.toLowerCase())) {
+      if (view.name !== 'home') go(view.leaveTo || (view.name === 'list' ? { name: 'home' } : place));
+    } else if (!typing && !mod && !e.altKey && Object.keys(LETTERS).includes(e.key.toLowerCase())) {
       e.preventDefault();
       LETTERS[e.key.toLowerCase()]();
     }
@@ -1085,7 +1481,7 @@
   });
   window.addEventListener('focus', () => {
     if (!ready || lockIfIdle()) return;
-    if (space.conn && Date.now() - (space.conn.synced || 0) > 300000) sync(space, true);
+    syncIfOld();
   });
 
   const loadAll = () => Promise.all(Object.values(spaces).map((s) => s.load()));
@@ -1093,8 +1489,9 @@
   function begin() {
     if (key) Object.values(spaces).forEach((s) => s.store()); // encrypts a token this tab held from before the lock
     ready = true;
+    document.body.dataset.view = 'home';
     lastUse = Date.now();
-    document.body.classList.remove('locked', 'reading');
+    document.body.classList.remove('locked');
     renderTop();
     renderList();
     renderMain();

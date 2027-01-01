@@ -157,6 +157,10 @@ Then begin with the best next step.`;
   const words = (text) =>
     text.normalize('NFC').toLowerCase().match(/[\p{L}\p{N}\p{M}]+/gu) || [];
 
+  // Also "wifi" for "Wi-Fi" and "sdwan" for "SD-WAN", so both spellings are found.
+  const spellings = (text) =>
+    [...words(text), ...(text.match(/[\p{L}\p{N}]+(?:-[\p{L}\p{N}]+)+/gu) || []).flatMap((w) => words(w.replace(/-/g, '')))];
+
   // True when a and b are within `max` typos (swapped neighbours count as one).
   function closeTo(a, b, max) {
     if (Math.abs(a.length - b.length) > max) return false;
@@ -196,7 +200,7 @@ Then begin with the best next step.`;
   function indexOf(note) {
     let idx = indexCache.get(note);
     if (!idx) {
-      const uniq = (t) => [...new Set(words(t))];
+      const uniq = (t) => [...new Set(spellings(t))];
       idx = [
         [10, uniq(note.title)], [9, uniq(note.aliases.join(' '))],
         [6, uniq(note.tags.join(' '))], [2, uniq(note.body)],
@@ -240,6 +244,46 @@ Then begin with the best next step.`;
     // Prefer notes matching every word; otherwise show those matching the most.
     const most = Math.max(0, ...rows.map((r) => r.hits));
     return most ? order(rows.filter((r) => r.hits === most)) : [];
+  }
+
+  // One line of a note for the list: the part that matches the search, or else the beginning.
+  function preview(note, query) {
+    const lines = latestHandoff(note.body).split('\n')
+      .filter((l) => l.trim() && !/^\s*(#{1,6}\s|```|([-*_])\2{2,}\s*$|[A-Z][A-Z &]+:?\s*$)/.test(l))
+      .map((l) => l.replace(/^\s*(?:>\s*|[-*+]\s+(?:\[[ xX]\]\s*)?|\d+[.)]\s+)/, '')
+        .replace(BLANK, '\u2026').replace(/\*\*|`/g, '').trim())
+      .filter((l) => l && l !== note.title);
+    const terms = words(query || '').filter((w) => !STOP.has(w));
+    const hit = terms.length ? lines.findIndex((l) => { const have = spellings(l); return terms.some((t) => have.some((w) => w.startsWith(t))); }) : 0;
+    // Recipes are mostly headings with blanks after them, so one line says more than several.
+    const from = lines.slice(Math.max(0, hit));
+    return (findBlanks(note.body).length ? from.slice(0, 1) : from).join(' ').slice(0, 160);
+  }
+
+  // Older cases and notes about the same thing. Rare shared words count most, error codes above all.
+  function similar(entries, text, limit = 3) {
+    const generic = new Set([...words(HANDOFF_REQUEST), ...STOP, 'after', 'before', 'about', 'some', 'any', 'all', 'text', 'item', 'more', 'also', 'just', 'not', 'but', 'when', 'then', 'there', 'still', 'only', 'same', 'problem', 'issue', 'error', 'help']);
+    const useful = (w) => !generic.has(w) && (w.length >= 3 || /\d\d/.test(w));
+    const mine = new Set(words(text).filter(useful));
+    if (!mine.size) return [];
+    const bags = entries.map((e) => new Set([...words(e.note.title), ...words(e.note.tags.join(' ')), ...words(e.note.aliases.join(' ')), ...words(e.note.body)]));
+    const weight = (w) => Math.log(1 + entries.length / bags.filter((b) => b.has(w)).length) * (/\d{3}/.test(w) ? 3 : 1);
+    return entries.map((e, i) => {
+      const shared = [...mine].filter((w) => bags[i].has(w)).map((w) => [w, weight(w)]).sort((a, b) => b[1] - a[1]);
+      return { ...e, shared: shared.map(([w]) => w), score: shared.reduce((sum, [, v]) => sum + v, 0) };
+    }).filter((e) => e.shared.length >= 2 || e.shared.some((w) => /\d{3}/.test(w)))
+      .sort((a, b) => b.score - a.score).slice(0, limit);
+  }
+
+  // "just now", "12 sec ago", "5 min ago"
+  function ago(then, now = Date.now()) {
+    const sec = Math.max(0, Math.floor((now - then) / 1000));
+    if (sec < 5) return 'just now';
+    if (sec < 60) return `${sec} sec ago`;
+    if (sec < 3600) return `${Math.floor(sec / 60)} min ago`;
+    if (sec < 86400) return `${Math.floor(sec / 3600)} hr ago`;
+    const days = Math.floor(sec / 86400);
+    return `${days} day${days > 1 ? 's' : ''} ago`;
   }
 
   // ---------- GitHub ----------
@@ -400,7 +444,7 @@ Then begin with the best next step.`;
   return {
     seal, unseal, createLock, openLock,
     parseNote, writeNote, kindOf, newPath, findBlanks, fillBlanks, findSecrets, search,
-    titleFrom, notePrompt, HANDOFF_REQUEST, continuePrompt, addHandoff, latestHandoff,
+    ago, titleFrom, preview, similar, notePrompt, HANDOFF_REQUEST, continuePrompt, addHandoff, latestHandoff,
     parseRepo, GitHub, GitHubError,
   };
 });
