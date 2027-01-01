@@ -425,11 +425,14 @@
       filter = itsKind;
       tag = '';
       $('q').value = '';
+      if (itsKind === 'note' && place.name === 'list' && !asList()) place = { name: 'wall' };
     }
     if (next.name === 'wall') { filter = 'note'; tag = ''; $('q').value = ''; }
     if (['home', 'list', 'shelf', 'wall'].includes(next.name)) place = next;
     view = next;
     document.body.dataset.view = next.name;
+    // With stickies on, a note opens by itself. The list beside it is for when I came from the list.
+    document.body.classList.toggle('alone', (next.name === 'note' || next.name === 'edit') && itsKind === 'note' && place.name !== 'list' && !asList());
     const reading = next.name !== 'home';
     if (reading && !pushed) { pushed = true; history.pushState(null, ''); }
     else if (!reading && pushed) { pushed = false; leaving = true; history.back(); }
@@ -885,7 +888,7 @@
     });
   }
 
-  const ITEM = /^(\s*)(?:[-*+]|(\d+)[.)])\s+(.*)$/;
+  const ITEM = /^(\s*)(?:[-*+]|(\d+[.)]))\s+(.*)$/;
   // With onTick, task boxes can be pressed; it gets the number of the box, counted from the top.
   function rich(text, onTick, id) {
     const out = h('div', { class: 'note rich' });
@@ -916,11 +919,13 @@
       else if (ITEM.test(line)) {
         const numbered = !!line.match(ITEM)[2];
         const items = take((l) => ITEM.test(l) && !!l.match(ITEM)[2] === numbered).map((l) => l.match(ITEM));
-        out.append(h(numbered ? 'ol' : 'ul', {}, items.map(([, indent, number, words]) =>
-{
+        // The numbers are text, exactly as typed: some browsers leave out their own list numbers here.
+        const long = items.some(([, , number]) => number?.length > 2);
+        out.append(h(numbered ? 'ol' : 'ul', { class: long ? 'long' : null }, items.map(([, indent, number, words]) => {
           const box = task(words);
-          return h('li', { class: `${indent.length > 1 ? 'deep' : ''}${box ? ' task' : ''}`, value: number },
-            box || inline(words.replace(/^\[ \]\s/, '\u2610 ').replace(/^\[[xX]\]\s/, '\u2611 ')));
+          return h('li', { class: indent.length > 1 ? 'deep' : null },
+            (number || !box) && h('span', { class: 'mark' }, number || '\u2022'),
+            box || h('span', {}, inline(words.replace(/^\[ \]\s/, '\u2610 ').replace(/^\[[xX]\]\s/, '\u2611 '))));
         })));
       } else out.append(h('p', {}, inline((take(isPlain).join('\n') || lines.shift()))));
     }
@@ -1162,7 +1167,8 @@
   const HIDE = 'prompts.hide';
   const GROUP = 'prompts.group';
   const QUIET_DAYS = 60;
-  const openNotes = () => (localStorage.getItem(WALL) === 'list' ? browse('note') : go({ name: 'wall' }));
+  const asList = () => localStorage.getItem(WALL) === 'list';
+  const openNotes = () => (asList() ? browse('note') : go({ name: 'wall' }));
   function showNotesAs(how) {
     localStorage.setItem(WALL, how);
     openNotes();
@@ -1734,7 +1740,8 @@
       submit.disabled = false;
       submit.textContent = 'Save';
       if (saved) {
-        if (view === here) await go({ name: 'note', path: saved.path }, { force: true });
+        // A sticky goes back to the other stickies, a new one where it can be seen: first.
+        if (view === here) await go(isNote && place.name === 'wall' ? (base ? place : { name: 'wall' }) : { name: 'note', path: saved.path }, { force: true });
         else if (s === space) renderList();
         const grown = instead && s.find(instead);
         if (grown) { tweak(s, instead, { archived: today() }); if (s === space) renderList(); }
@@ -2122,6 +2129,7 @@
     if ((e.key === '/' && !typing) || (e.key.toLowerCase() === 'k' && mod && !e.shiftKey && !e.altKey)) {
       e.preventDefault();
       if (view.find) view.find();
+      else if (document.body.classList.contains('alone')) go({ name: 'wall' }).then((ok) => ok && view.find());
       else if (!$('q').offsetParent) browse(filter, { search: true }); // the list is hidden on this screen
       else { $('q').focus(); $('q').select(); }
     } else if (mod && !e.altKey && e.key === 'Enter') {
