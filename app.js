@@ -1,6 +1,7 @@
 (function () {
   'use strict';
   const C = window.Core;
+  const VERSION = (document.currentScript.src.match(/[?&]v=([\w-]+)/) || [])[1] || 'unknown';
   const $ = (id) => document.getElementById(id);
   const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
 
@@ -1455,7 +1456,8 @@
           renderTop();
           go({ name: 'home' }, { force: true });
           toast('Disconnected');
-        }, 'danger'))));
+        }, 'danger'))),
+      h('p', { class: 'soft small' }, `App version ${VERSION}`));
   }
 
   // ---------- Lock ----------
